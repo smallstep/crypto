@@ -17,12 +17,14 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ThalesGroup/crypto11"
+	"github.com/eclipse-keypont/crypto11/v2"
+	"github.com/eclipse-keypont/pkcs11-go/cryptoki"
 	"github.com/pkg/errors"
 
 	"go.step.sm/crypto/internal/utils/cryptoutil"
 	"go.step.sm/crypto/kms/apiv1"
 	"go.step.sm/crypto/kms/uri"
+	"go.step.sm/crypto/mldsa"
 )
 
 // Scheme is the scheme used in uris, the string "pkcs11".
@@ -35,12 +37,14 @@ const DefaultRSASize = 3072
 // P11 defines the methods on crypto11.Context that this package will use. This
 // interface will be used for unit testing.
 type P11 interface {
+	P11WithMLDSA
 	FindKeyPair(id, label []byte) (crypto11.Signer, error)
 	FindCertificate(id, label []byte, serial *big.Int) (*x509.Certificate, error)
 	ImportCertificateWithAttributes(template crypto11.AttributeSet, certificate *x509.Certificate) error
 	DeleteCertificate(id, label []byte, serial *big.Int) error
 	GenerateRSAKeyPairWithAttributes(public, private crypto11.AttributeSet, bits int) (crypto11.SignerDecrypter, error)
 	GenerateECDSAKeyPairWithAttributes(public, private crypto11.AttributeSet, curve elliptic.Curve) (crypto11.Signer, error)
+	GenerateEd25519KeyPairWithAttributes(public, private crypto11.AttributeSet) (crypto11.Signer, error)
 	Close() error
 }
 
@@ -308,7 +312,7 @@ func (k *PKCS11) StoreCertificate(req *apiv1.StoreCertificateRequest) error {
 		return errors.Wrap(err, "storeCertificate failed")
 	}
 	if req.Extractable {
-		if err := template.Set(crypto11.CkaExtractable, true); err != nil {
+		if err := template.Set(cryptoki.CKA_EXTRACTABLE, true); err != nil {
 			return errors.Wrap(err, "storeCertificate failed")
 		}
 	}
@@ -332,7 +336,10 @@ func (k *PKCS11) DeleteKey(u string) error {
 	if signer == nil {
 		return nil
 	}
-	if err := signer.Delete(); err != nil {
+	// Delete removes the private key, then the public key. Some HSMs, like the
+	// YubiHSM2, remove both with the private key, so ignore the resulting
+	// CKR_OBJECT_HANDLE_INVALID.
+	if err := signer.Delete(); err != nil && !errors.Is(err, cryptoki.Error(cryptoki.CKR_OBJECT_HANDLE_INVALID)) {
 		return errors.Wrap(err, "deleteKey failed")
 	}
 	return nil
@@ -408,7 +415,7 @@ func generateKey(ctx P11, req *apiv1.CreateKeyRequest) (crypto11.Signer, error) 
 	}
 	private := public.Copy()
 	if req.Extractable {
-		if err := private.Set(crypto11.CkaExtractable, true); err != nil {
+		if err := private.Set(cryptoki.CKA_EXTRACTABLE, true); err != nil {
 			return nil, err
 		}
 	}
@@ -432,7 +439,13 @@ func generateKey(ctx P11, req *apiv1.CreateKeyRequest) (crypto11.Signer, error) 
 	case apiv1.ECDSAWithSHA512:
 		return ctx.GenerateECDSAKeyPairWithAttributes(public, private, elliptic.P521())
 	case apiv1.PureEd25519:
-		return nil, fmt.Errorf("signature algorithm %s is not supported", req.SignatureAlgorithm)
+		return ctx.GenerateEd25519KeyPairWithAttributes(public, private)
+	case apiv1.MLDSA44:
+		return generateMLDSAKey(ctx, public, private, mldsa.MLDSA44())
+	case apiv1.MLDSA65:
+		return generateMLDSAKey(ctx, public, private, mldsa.MLDSA65())
+	case apiv1.MLDSA87:
+		return generateMLDSAKey(ctx, public, private, mldsa.MLDSA87())
 	default:
 		return nil, fmt.Errorf("signature algorithm %s is not supported", req.SignatureAlgorithm)
 	}
