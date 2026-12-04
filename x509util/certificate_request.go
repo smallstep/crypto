@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/cryptobyte"
 	cryptobyte_asn1 "golang.org/x/crypto/cryptobyte/asn1"
@@ -45,6 +46,11 @@ type certificateRequest struct {
 
 // CertificateRequest is the JSON representation of an X.509 certificate. It is
 // used to build a certificate request from a template.
+//
+// In a CertificateRequest created by NewCertificateRequestFromX509, like the
+// template variable .Insecure.CR, SANs only holds the subject alternative names
+// the Go standard library does not parse, currently UserPrincipalName SANs. The
+// DNS names, email addresses, IP addresses and URIs are in their own fields.
 type CertificateRequest struct {
 	Version            int                      `json:"version"`
 	Subject            Subject                  `json:"subject"`
@@ -147,10 +153,11 @@ func NewCertificateRequest(signer crypto.Signer, opts ...Option) (*CertificateRe
 func NewCertificateRequestFromX509(cr *x509.CertificateRequest) *CertificateRequest {
 	// Set SubjectAltName extension as critical if Subject is empty.
 	fixSubjectAltName(cr)
-	// Extracts key usage, extended key usage, and basic constraints from the
-	// certificate extensions. For backward compatibility, this method does not
-	// return an error if an extension is improperly encoded or cannot be
-	// decoded. In such cases, the extension is simply ignored.
+	// Extracts key usage, extended key usage, basic constraints, and the
+	// UserPrincipalName SANs, which the Go standard library does not parse,
+	// from the certificate extensions. For backward compatibility, this method
+	// does not return an error if an extension is improperly encoded or cannot
+	// be decoded. In such cases, the extension, or the SAN, is simply ignored.
 	parsed, _ := parseCertificateRequestExtensions(cr.Extensions)
 
 	return &CertificateRequest{
@@ -161,6 +168,7 @@ func NewCertificateRequestFromX509(cr *x509.CertificateRequest) *CertificateRequ
 		EmailAddresses:     cr.EmailAddresses,
 		IPAddresses:        cr.IPAddresses,
 		URIs:               cr.URIs,
+		SANs:               parsed.SANs,
 		Extensions:         newExtensions(cr.Extensions),
 		KeyUsage:           parsed.KeyUsage,
 		ExtKeyUsage:        parsed.ExtKeyUsage,
@@ -177,7 +185,17 @@ func NewCertificateRequestFromX509(cr *x509.CertificateRequest) *CertificateRequ
 
 // GetCertificateRequest returns the signed x509.CertificateRequest.
 func (c *CertificateRequest) GetCertificateRequest() (*x509.CertificateRequest, error) {
-	cert := c.GetCertificate().GetCertificate()
+	tmpl := c.GetCertificate()
+	// Generate the subjectAltName extension if the certificate request
+	// contains SANs that are not supported in the Go standard library.
+	if c.hasExtendedSANs() && !c.hasExtension(oidExtensionSubjectAltName) {
+		ext, err := createCertificateRequestSubjectAltNameExtension(*c, c.Subject.IsEmpty())
+		if err != nil {
+			return nil, err
+		}
+		tmpl.Extensions = append([]Extension{ext}, tmpl.Extensions...)
+	}
+	cert := tmpl.GetCertificate()
 	asn1Data, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject:            cert.Subject,
 		RawSubject:         cert.RawSubject,
@@ -417,6 +435,9 @@ type certificateRequestParsedExtensions struct {
 	ExtKeyUsage        ExtKeyUsage
 	UnknownExtKeyUsage UnknownExtKeyUsage
 	BasicConstraints   *BasicConstraints
+	// SANs holds the subject alternative names that are not exposed by the Go
+	// standard library. Currently only UserPrincipalName SANs are parsed.
+	SANs []SubjectAlternativeName
 }
 
 func parseCertificateRequestExtensions(exts []pkix.Extension) (cr certificateRequestParsedExtensions, errs error) {
@@ -435,10 +456,65 @@ func parseCertificateRequestExtensions(exts []pkix.Extension) (cr certificateReq
 			if cr.BasicConstraints, err = parseBasicConstraintsExtension(ext.Value); err != nil {
 				errs = errors.Join(errs, err)
 			}
+		case ext.Id.Equal(oidExtensionSubjectAltName):
+			// Valid UPNs are kept even if others in the extension fail.
+			sans, err := parseUserPrincipalNames(ext.Value)
+			cr.SANs = append(cr.SANs, sans...)
+			if err != nil {
+				errs = errors.Join(errs, err)
+			}
 		}
 	}
 
 	return
+}
+
+// parseUserPrincipalNames returns the UserPrincipalName otherNames in the given
+// subjectAltName extension value. The Go standard library does not expose
+// otherName SANs. Each UPN must be a non-empty UTF8String, the encoding used
+// when creating them; a UPN that is not is skipped and reported in the
+// returned error, and the others are still returned.
+func parseUserPrincipalNames(der []byte) (sans []SubjectAlternativeName, errs error) {
+	err := forEachSAN(der, func(generalName asn1.RawValue) error {
+		if generalName.Class != asn1.ClassContextSpecific || generalName.Tag != 0 {
+			return nil // not an otherName
+		}
+
+		var on otherName
+		if _, err := asn1.UnmarshalWithParams(generalName.FullBytes, &on, "tag:0"); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("failed unmarshaling otherName: %w", err))
+			return nil
+		}
+		if !on.TypeID.Equal(oidUserPrincipalName) {
+			return nil
+		}
+
+		// on.Value is the explicit [0] wrapper of the UPN value.
+		var value asn1.RawValue
+		rest, err := asn1.Unmarshal(on.Value.Bytes, &value)
+		switch {
+		case on.Value.Class != asn1.ClassContextSpecific || on.Value.Tag != 0 || !on.Value.IsCompound:
+			errs = errors.Join(errs, errors.New("failed unmarshaling UserPrincipalName: invalid value tag"))
+		case err != nil:
+			errs = errors.Join(errs, fmt.Errorf("failed unmarshaling UserPrincipalName: %w", err))
+		case len(rest) > 0:
+			errs = errors.Join(errs, errors.New("failed unmarshaling UserPrincipalName: trailing data"))
+		case value.Class != asn1.ClassUniversal || value.Tag != asn1.TagUTF8String:
+			errs = errors.Join(errs, errors.New("failed parsing UserPrincipalName: value is not a UTF8String"))
+		case len(value.Bytes) == 0 || !utf8.Valid(value.Bytes):
+			errs = errors.Join(errs, errors.New("failed parsing UserPrincipalName: empty or invalid UTF-8 value"))
+		default:
+			sans = append(sans, SubjectAlternativeName{
+				Type:  UserPrincipalNameType,
+				Value: string(value.Bytes),
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		errs = errors.Join(errs, fmt.Errorf("failed parsing subjectAltName extension: %w", err))
+	}
+	return sans, errs
 }
 
 func parseKeyUsageExtension(der cryptobyte.String) (KeyUsage, error) {

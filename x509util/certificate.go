@@ -134,9 +134,21 @@ func (c *Certificate) GetCertificate() *x509.Certificate {
 	// Subject
 	c.Subject.Set(cert)
 
+	// Without a subjectAltName extension, create it if there are SANs the Go
+	// standard library does not support, like a UserPrincipalName, which
+	// SubjectAlternativeName.Set cannot set. If it cannot be created, fall
+	// through to the previous behavior.
+	hasSANExtension := c.hasExtension(oidExtensionSubjectAltName)
+	if !hasSANExtension && c.hasExtendedSANs() {
+		if ext, err := createCertificateSubjectAltNameExtension(*c, c.Subject.IsEmpty()); err == nil {
+			ext.Set(cert)
+			hasSANExtension = true
+		}
+	}
+
 	// When we have no extended SANs, use the golang x509 lib to create the
 	// extension instead
-	if !c.hasExtension(oidExtensionSubjectAltName) {
+	if !hasSANExtension {
 		cert.DNSNames = c.DNSNames
 		cert.EmailAddresses = c.EmailAddresses
 		cert.IPAddresses = c.IPAddresses
