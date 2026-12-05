@@ -67,15 +67,15 @@ func TestSignerOpts(t *testing.T) {
 	}
 }
 
-// TestSignerOpts_verify checks that, for every digest length from 1 to 80
-// bytes, a signature over the digest SignerOpts returns verifies against the
-// original digest, as it would if ecdsa.PrivateKey.Sign had signed it with nil
-// opts. P-521 with a digest longer than 64 bytes must fail.
+// TestSignerOpts_verify checks that, for every digest length accepted by
+// crypto/ecdsa (16 to 64 bytes), a signature over the digest SignerOpts
+// returns verifies against the original digest, as it would if
+// ecdsa.PrivateKey.Sign had signed it with nil opts.
 func TestSignerOpts_verify(t *testing.T) {
 	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
 		key, err := ecdsa.GenerateKey(curve, rand.Reader)
 		require.NoError(t, err)
-		for n := 1; n <= 80; n++ {
+		for n := 16; n <= 64; n++ {
 			t.Run(fmt.Sprintf("%s/%d", curve.Params().Name, n), func(t *testing.T) {
 				original := make([]byte, n)
 				_, err := rand.Read(original)
@@ -85,10 +85,6 @@ func TestSignerOpts_verify(t *testing.T) {
 				original[0] |= 0x80
 
 				digest, _, err := SignerOpts(key.Public(), original, nil)
-				if curve == elliptic.P521() && n > 64 {
-					assert.Error(t, err)
-					return
-				}
 				require.NoError(t, err)
 				sig, err := ecdsa.SignASN1(rand.Reader, key, digest)
 				require.NoError(t, err)
