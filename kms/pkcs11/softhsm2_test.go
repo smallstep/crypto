@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/ThalesGroup/crypto11"
+	"github.com/eclipse-keypont/crypto11/v2"
 )
 
 var softHSM2Once sync.Once
@@ -25,6 +25,7 @@ var softHSM2Once sync.Once
 func mustPKCS11(t TBTesting) *PKCS11 {
 	t.Helper()
 	testModule = "SoftHSM2"
+	testSupportEd25519 = true
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		t.Fatalf("softHSM2 test skipped on %s:%s", runtime.GOOS, runtime.GOARCH)
 	}
@@ -70,6 +71,7 @@ func mustPKCS11(t TBTesting) *PKCS11 {
 
 	// Setup
 	softHSM2Once.Do(func() {
+		setupTestKeys()
 		teardown(t, k)
 		setup(t, k)
 	})

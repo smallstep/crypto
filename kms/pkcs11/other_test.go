@@ -1,10 +1,11 @@
-//go:build cgo && !softhsm2 && !yubihsm2 && !opensc
+//go:build cgo && !softhsm2 && !softhsm3 && !yubihsm2 && !opensc
 
 package pkcs11
 
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,13 +13,18 @@ import (
 	"io"
 	"math/big"
 
-	"github.com/ThalesGroup/crypto11"
+	"github.com/eclipse-keypont/crypto11/v2"
+	"github.com/eclipse-keypont/pkcs11-go/cryptoki"
 	"github.com/pkg/errors"
+
+	"go.step.sm/crypto/mldsa"
 )
 
 func mustPKCS11(t TBTesting) *PKCS11 {
 	t.Helper()
 	testModule = "Golang crypto"
+	testSupportEd25519 = true
+	testSupportMLDSA = mldsa.Supported
 	k := &PKCS11{
 		p11: &stubPKCS11{
 			signerIndex: make(map[keyType]int),
@@ -28,6 +34,7 @@ func mustPKCS11(t TBTesting) *PKCS11 {
 	for i := range testCerts {
 		testCerts[i].Certificates = nil
 	}
+	setupTestKeys()
 	teardown(t, k)
 	setup(t, k)
 	return k
@@ -51,6 +58,19 @@ func newKey(id, label []byte, serial *big.Int) keyType {
 	}
 }
 
+func getIDAndLabel(attr crypto11.AttributeSet) (id, label []byte, err error) {
+	if v := attr[cryptoki.CKA_ID]; v != nil {
+		id = v.Value
+	}
+	if v := attr[cryptoki.CKA_LABEL]; v != nil {
+		label = v.Value
+	}
+	if id == nil && label == nil {
+		return nil, nil, errors.New("id and label cannot both be nil")
+	}
+	return
+}
+
 type stubPKCS11 struct {
 	signers     []crypto11.Signer
 	certs       []*x509.Certificate
@@ -70,7 +90,7 @@ func (s *stubPKCS11) FindKeyPair(id, label []byte) (crypto11.Signer, error) {
 
 func (s *stubPKCS11) FindCertificate(id, label []byte, serial *big.Int) (*x509.Certificate, error) {
 	if id == nil && label == nil && serial == nil {
-		return nil, errors.New("id, label and serial cannot both be nil")
+		return nil, errors.New("id, label, and serial cannot be all nil")
 	}
 	if i, ok := s.certIndex[newKey(id, label, serial)]; ok {
 		return s.certs[i], nil
@@ -80,23 +100,11 @@ func (s *stubPKCS11) FindCertificate(id, label []byte, serial *big.Int) (*x509.C
 }
 
 func (s *stubPKCS11) ImportCertificateWithAttributes(template crypto11.AttributeSet, cert *x509.Certificate) error {
-	var id, label []byte
-	if v := template[crypto11.CkaId]; v != nil {
-		id = v.Value
+	id, label, err := getIDAndLabel(template)
+	if err != nil {
+		return err
 	}
-	if v := template[crypto11.CkaLabel]; v != nil {
-		label = v.Value
-	}
-	return s.ImportCertificateWithLabel(id, label, cert)
-}
-
-func (s *stubPKCS11) ImportCertificateWithLabel(id, label []byte, cert *x509.Certificate) error {
-	switch {
-	case id == nil:
-		return errors.New("id cannot both be nil")
-	case label == nil:
-		return errors.New("label cannot both be nil")
-	case cert == nil:
+	if cert == nil {
 		return errors.New("certificate cannot be nil")
 	}
 
@@ -115,7 +123,7 @@ func (s *stubPKCS11) ImportCertificateWithLabel(id, label []byte, cert *x509.Cer
 
 func (s *stubPKCS11) DeleteCertificate(id, label []byte, serial *big.Int) error {
 	if id == nil && label == nil && serial == nil {
-		return errors.New("id, label and serial cannot both be nil")
+		return errors.New("id, label, and serial cannot be all nil")
 	}
 	if i, ok := s.certIndex[newKey(id, label, serial)]; ok {
 		s.certs[i] = nil
@@ -124,20 +132,11 @@ func (s *stubPKCS11) DeleteCertificate(id, label []byte, serial *big.Int) error 
 }
 
 func (s *stubPKCS11) GenerateRSAKeyPairWithAttributes(public, _ crypto11.AttributeSet, bits int) (crypto11.SignerDecrypter, error) {
-	var id, label []byte
-	if v := public[crypto11.CkaId]; v != nil {
-		id = v.Value
+	id, label, err := getIDAndLabel(public)
+	if err != nil {
+		return nil, err
 	}
-	if v := public[crypto11.CkaLabel]; v != nil {
-		label = v.Value
-	}
-	return s.GenerateRSAKeyPairWithLabel(id, label, bits)
-}
 
-func (s *stubPKCS11) GenerateRSAKeyPairWithLabel(id, label []byte, bits int) (crypto11.SignerDecrypter, error) {
-	if id == nil && label == nil {
-		return nil, errors.New("id and label cannot both be nil")
-	}
 	p, err := rsa.GenerateKey(rand.Reader, bits)
 	if err != nil {
 		return nil, err
@@ -155,21 +154,56 @@ func (s *stubPKCS11) GenerateRSAKeyPairWithLabel(id, label []byte, bits int) (cr
 }
 
 func (s *stubPKCS11) GenerateECDSAKeyPairWithAttributes(public, private crypto11.AttributeSet, curve elliptic.Curve) (crypto11.Signer, error) {
-	var id, label []byte
-	if v := public[crypto11.CkaId]; v != nil {
-		id = v.Value
+	id, label, err := getIDAndLabel(public)
+	if err != nil {
+		return nil, err
 	}
-	if v := public[crypto11.CkaLabel]; v != nil {
-		label = v.Value
+
+	p, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		return nil, err
 	}
-	return s.GenerateECDSAKeyPairWithLabel(id, label, curve)
+	k := &privateKey{
+		Signer: p,
+		index:  len(s.signers),
+		stub:   s,
+	}
+	s.signers = append(s.signers, k)
+	s.signerIndex[newKey(id, label, nil)] = k.index
+	s.signerIndex[newKey(id, nil, nil)] = k.index
+	s.signerIndex[newKey(nil, label, nil)] = k.index
+	return k, nil
 }
 
-func (s *stubPKCS11) GenerateECDSAKeyPairWithLabel(id, label []byte, curve elliptic.Curve) (crypto11.Signer, error) {
-	if id == nil && label == nil {
-		return nil, errors.New("id and label cannot both be nil")
+func (s *stubPKCS11) GenerateEd25519KeyPairWithAttributes(public, private crypto11.AttributeSet) (crypto11.Signer, error) {
+	id, label, err := getIDAndLabel(public)
+	if err != nil {
+		return nil, err
 	}
-	p, err := ecdsa.GenerateKey(curve, rand.Reader)
+
+	_, p, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	k := &privateKey{
+		Signer: p,
+		index:  len(s.signers),
+		stub:   s,
+	}
+	s.signers = append(s.signers, k)
+	s.signerIndex[newKey(id, label, nil)] = k.index
+	s.signerIndex[newKey(id, nil, nil)] = k.index
+	s.signerIndex[newKey(nil, label, nil)] = k.index
+	return k, nil
+}
+
+func (s *stubPKCS11) GenerateMLDSAKeyPairWithAttributes(public, private crypto11.AttributeSet, params mldsa.Parameters) (crypto11.Signer, error) {
+	id, label, err := getIDAndLabel(public)
+	if err != nil {
+		return nil, err
+	}
+
+	p, err := mldsa.GenerateKey(params)
 	if err != nil {
 		return nil, err
 	}

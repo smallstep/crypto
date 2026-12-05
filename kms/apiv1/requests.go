@@ -123,6 +123,12 @@ func (s SignatureAlgorithm) String() string {
 		return "ECDSA-SHA512"
 	case PureEd25519:
 		return "Ed25519"
+	case MLDSA44:
+		return "MLDSA44"
+	case MLDSA65:
+		return "MLDSA65"
+	case MLDSA87:
+		return "MLDSA87"
 	default:
 		return fmt.Sprintf("unknown(%d)", s)
 	}

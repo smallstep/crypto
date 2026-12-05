@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ThalesGroup/crypto11"
+	"github.com/eclipse-keypont/crypto11/v2"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +26,7 @@ import (
 	"golang.org/x/crypto/cryptobyte/asn1"
 
 	"go.step.sm/crypto/kms/apiv1"
+	"go.step.sm/crypto/mldsa"
 )
 
 func TestNew(t *testing.T) {
@@ -244,6 +245,42 @@ func TestPKCS11_GetPublicKey(t *testing.T) {
 		{"ECDSA by label", args{&apiv1.GetPublicKeyRequest{
 			Name: "pkcs11:object=ecdsa-p256-key",
 		}}, &ecdsa.PublicKey{}, false},
+		{"Ed25519", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7376;object=ed25519-key",
+		}}, ed25519.PublicKey{}, false},
+		{"Ed25519 by id", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7376",
+		}}, ed25519.PublicKey{}, false},
+		{"Ed25519 by label", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:object=ed25519-key",
+		}}, ed25519.PublicKey{}, false},
+		{"MLDSA44", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7377;object=mldsa44-key",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA44 by id", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7377",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA44 by label", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:object=mldsa44-key",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA65", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7378;object=mldsa65-key",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA65 by id", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7378",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA65 by label", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:object=mldsa65-key",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA87", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7379;object=mldsa87-key",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA87 by id", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:id=7379",
+		}}, &mldsa.PublicKey{}, false},
+		{"MLDSA87 by label", args{&apiv1.GetPublicKeyRequest{
+			Name: "pkcs11:object=mldsa87-key",
+		}}, &mldsa.PublicKey{}, false},
 		{"fail name", args{&apiv1.GetPublicKeyRequest{
 			Name: "",
 		}}, nil, true},
@@ -259,6 +296,8 @@ func TestPKCS11_GetPublicKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			skipPublicKey(t, tt.want)
+
 			got, err := k.GetPublicKey(tt.args.req)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("PKCS11.GetPublicKey() error = %v, wantErr %v", err, tt.wantErr)
@@ -426,6 +465,46 @@ func TestPKCS11_CreateKey(t *testing.T) {
 				SigningKey: testObject,
 			},
 		}, false},
+		{"Ed25519", args{&apiv1.CreateKeyRequest{
+			Name:               testObject,
+			SignatureAlgorithm: apiv1.PureEd25519,
+		}}, &apiv1.CreateKeyResponse{
+			Name:      testObject,
+			PublicKey: ed25519.PublicKey{},
+			CreateSignerRequest: apiv1.CreateSignerRequest{
+				SigningKey: testObject,
+			},
+		}, false},
+		{"MLDSA44", args{&apiv1.CreateKeyRequest{
+			Name:               testObject,
+			SignatureAlgorithm: apiv1.MLDSA44,
+		}}, &apiv1.CreateKeyResponse{
+			Name:      testObject,
+			PublicKey: &mldsa.PublicKey{},
+			CreateSignerRequest: apiv1.CreateSignerRequest{
+				SigningKey: testObject,
+			},
+		}, false},
+		{"MLDSA65", args{&apiv1.CreateKeyRequest{
+			Name:               testObject,
+			SignatureAlgorithm: apiv1.MLDSA65,
+		}}, &apiv1.CreateKeyResponse{
+			Name:      testObject,
+			PublicKey: &mldsa.PublicKey{},
+			CreateSignerRequest: apiv1.CreateSignerRequest{
+				SigningKey: testObject,
+			},
+		}, false},
+		{"MLDSA87", args{&apiv1.CreateKeyRequest{
+			Name:               testObject,
+			SignatureAlgorithm: apiv1.MLDSA87,
+		}}, &apiv1.CreateKeyResponse{
+			Name:      testObject,
+			PublicKey: &mldsa.PublicKey{},
+			CreateSignerRequest: apiv1.CreateSignerRequest{
+				SigningKey: testObject,
+			},
+		}, false},
 		{"fail name", args{&apiv1.CreateKeyRequest{
 			Name: "",
 		}}, nil, true},
@@ -443,10 +522,6 @@ func TestPKCS11_CreateKey(t *testing.T) {
 			Bits:               -1,
 			SignatureAlgorithm: apiv1.SHA256WithRSAPSS,
 		}}, nil, true},
-		{"fail ed25519", args{&apiv1.CreateKeyRequest{
-			Name:               "pkcs11:id=9999;object=create-key",
-			SignatureAlgorithm: apiv1.PureEd25519,
-		}}, nil, true},
 		{"fail unknown", args{&apiv1.CreateKeyRequest{
 			Name:               "pkcs11:id=9999;object=create-key",
 			SignatureAlgorithm: apiv1.SignatureAlgorithm(100),
@@ -462,6 +537,10 @@ func TestPKCS11_CreateKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.want != nil {
+				skipPublicKey(t, tt.want.PublicKey)
+			}
+
 			got, err := k.CreateKey(tt.args.req)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("PKCS11.CreateKey() error = %v, wantErr %v", err, tt.wantErr)
@@ -554,6 +633,18 @@ func TestPKCS11_CreateSigner(t *testing.T) {
 		{"ECDSA P521", args{&apiv1.CreateSignerRequest{
 			SigningKey: "pkcs11:id=7375;object=ecdsa-p521-key",
 		}}, apiv1.ECDSAWithSHA512, crypto.SHA512, false},
+		{"Ed25519", args{&apiv1.CreateSignerRequest{
+			SigningKey: "pkcs11:id=7376;object=ed25519-key",
+		}}, apiv1.PureEd25519, crypto.Hash(0), false},
+		{"MLDSA44", args{&apiv1.CreateSignerRequest{
+			SigningKey: "pkcs11:id=7377;object=mldsa44-key",
+		}}, apiv1.MLDSA44, crypto.Hash(0), false},
+		{"MKDSA65", args{&apiv1.CreateSignerRequest{
+			SigningKey: "pkcs11:id=7378;object=mldsa65-key",
+		}}, apiv1.MLDSA65, crypto.Hash(0), false},
+		{"MLDSA87", args{&apiv1.CreateSignerRequest{
+			SigningKey: "pkcs11:id=7379;object=mldsa87-key",
+		}}, apiv1.MLDSA87, crypto.Hash(0), false},
 		{"fail SigningKey", args{&apiv1.CreateSignerRequest{
 			SigningKey: "",
 		}}, 0, nil, true},
@@ -566,6 +657,8 @@ func TestPKCS11_CreateSigner(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			skipSignatureAlgorithm(t, tt.algorithm)
+
 			got, err := k.CreateSigner(tt.args.req)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("PKCS11.CreateSigner() error = %v, wantErr %v", err, tt.wantErr)
@@ -573,10 +666,15 @@ func TestPKCS11_CreateSigner(t *testing.T) {
 			}
 
 			if got != nil {
+				var digest []byte
 				hash := tt.signerOpts.HashFunc()
-				h := hash.New()
-				h.Write(data)
-				digest := h.Sum(nil)
+				if tt.signerOpts != crypto.Hash(0) {
+					h := hash.New()
+					h.Write(data)
+					digest = h.Sum(nil)
+				} else {
+					digest = data
+				}
 				sig, err := got.Sign(rand.Reader, digest, tt.signerOpts)
 				if err != nil {
 					t.Errorf("cyrpto.Signer.Sign() error = %v", err)
@@ -597,6 +695,16 @@ func TestPKCS11_CreateSigner(t *testing.T) {
 					pub := got.Public().(*ecdsa.PublicKey)
 					if !verifyASN1(pub, digest, sig) {
 						t.Error("ecdsa.VerifyASN1() failed")
+					}
+				case apiv1.PureEd25519:
+					pub := got.Public().(ed25519.PublicKey)
+					if !ed25519.Verify(pub, data, sig) {
+						t.Error("ed25519.Verify() failed")
+					}
+				case apiv1.MLDSA44, apiv1.MLDSA65, apiv1.MLDSA87:
+					pub := got.Public().(*mldsa.PublicKey)
+					if err := mldsa.Verify(pub, data, sig, nil); err != nil {
+						t.Errorf("mldsa.Verify() failed: %v", err)
 					}
 				default:
 					t.Errorf("signature algorithm %s is not supported", tt.algorithm)
@@ -655,14 +763,16 @@ func TestPKCS11_CreateDecrypter(t *testing.T) {
 
 			if got != nil {
 				pub := got.Public().(*rsa.PublicKey)
-				enc, err := rsa.EncryptOAEP(crypto.SHA1.New(), rand.Reader, pub, data, []byte("label"))
+				// Note that SoftHSM2 does not support SHA-256 and both SoftHSM2
+				// and SoftHSM3 do not support a custom label.
+				enc, err := rsa.EncryptOAEP(crypto.SHA1.New(), rand.Reader, pub, data, nil)
 				if err != nil {
 					t.Errorf("rsa.EncryptOAEP() error = %v", err)
 					return
 				}
 				dec, err := got.Decrypt(rand.Reader, enc, &rsa.OAEPOptions{
 					Hash:  crypto.SHA1,
-					Label: []byte("label"),
+					Label: nil,
 				})
 				if err != nil {
 					t.Errorf("RSA-OAEP.Decrypt() error = %v", err)
@@ -693,10 +803,10 @@ func TestPKCS11_LoadCertificate(t *testing.T) {
 		wantErr bool
 	}{
 		{"load", args{&apiv1.LoadCertificateRequest{
-			Name: "pkcs11:id=7376;object=test-root",
+			Name: "pkcs11:id=7370;object=test-root",
 		}}, getCertFn(0, 0), false},
 		{"load by id", args{&apiv1.LoadCertificateRequest{
-			Name: "pkcs11:id=7376",
+			Name: "pkcs11:id=7370",
 		}}, getCertFn(0, 0), false},
 		{"load by label", args{&apiv1.LoadCertificateRequest{
 			Name: "pkcs11:object=test-root",
@@ -804,8 +914,8 @@ func TestPKCS11_StoreCertificate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.args.req.Extractable {
-				if testModule == "SoftHSM2" {
-					t.Skip("Extractable certificates are not supported on SoftHSM2")
+				if testModule == "SoftHSM2" || testModule == "SoftHSM3" {
+					t.Skipf("Extractable certificates are not supported on %s", testModule)
 				}
 			}
 			if err := k.StoreCertificate(tt.args.req); (err != nil) != tt.wantErr {
