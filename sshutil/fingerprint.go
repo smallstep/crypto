@@ -1,7 +1,6 @@
 package sshutil
 
 import (
-	"crypto/dsa" //nolint:staticcheck // support for DSA fingerprints
 	"crypto/rsa"
 	"crypto/sha256"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"go.step.sm/crypto/fingerprint"
+	"go.step.sm/crypto/mldsa"
 )
 
 // FingerprintEncoding defines the supported encodings for SSH key and
@@ -159,17 +159,12 @@ func publicKeyTypeAndSize(key ssh.PublicKey) (string, int, error) {
 			return "", 0, errors.New("unsupported key: not an RSA public key")
 		}
 		size = 8 * k.Size()
-	case ssh.InsecureKeyAlgoDSA: //nolint:staticcheck // compatibility with older tooling
-		typ = "DSA"
-		cpk, err := CryptoPublicKey(key)
-		if err != nil {
-			return "", 0, err
-		}
-		k, ok := cpk.(*dsa.PublicKey)
-		if !ok {
-			return "", 0, errors.New("unsupported key: not a DSA public key")
-		}
-		size = k.Parameters.P.BitLen()
+	case ssh.KeyAlgoMLDSA44:
+		typ, size = "ML-DSA-44", mldsa.MLDSA44().PublicKeySize()
+	case ssh.KeyAlgoMLDSA65:
+		typ, size = "ML-DSA-65", mldsa.MLDSA65().PublicKeySize()
+	case ssh.KeyAlgoMLDSA87:
+		typ, size = "ML-DSA-87", mldsa.MLDSA87().PublicKeySize()
 	default:
 		return "", 0, errors.Errorf("public key %s is not supported", key.Type())
 	}

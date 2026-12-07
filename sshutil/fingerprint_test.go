@@ -2,9 +2,7 @@ package sshutil
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/dsa" //nolint:staticcheck // support for DSA fingerprints
-	"crypto/rand"
+	"crypto" //nolint:staticcheck // support for DSA fingerprints
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -15,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"go.step.sm/crypto/internal/emoji"
+	"go.step.sm/crypto/mldsa"
 )
 
 func generateCertificate(t *testing.T) ssh.PublicKey {
@@ -145,19 +144,6 @@ func TestFormatFingerprint(t *testing.T) {
 	sshCert := generateCertificate(t)
 	sshCertPublicKey := sshCert.(*ssh.Certificate).Key
 
-	dsaKey := new(dsa.PrivateKey)
-	if err := dsa.GenerateParameters(&dsaKey.Parameters, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatal(err)
-	}
-	if err := dsa.GenerateKey(dsaKey, rand.Reader); err != nil {
-		t.Fatal(err)
-	}
-	dsaSigner, err := ssh.NewSignerFromKey(dsaKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshDSAKey := dsaSigner.PublicKey()
-
 	ec256Bytes, err := base64.RawStdEncoding.DecodeString(ssh.FingerprintSHA256(sshECKey)[7:])
 	if err != nil {
 		t.Fatal(err)
@@ -166,12 +152,13 @@ func TestFormatFingerprint(t *testing.T) {
 		in       []byte
 		encoding FingerprintEncoding
 	}
-	tests := []struct {
+	type testCase struct {
 		name    string
 		args    args
 		want    string
 		wantErr bool
-	}{
+	}
+	tests := []testCase{
 		{"P256", args{marshal(t, sshECKey, "jane@example.com"), 0}, "256 " + ssh.FingerprintSHA256(sshECKey) + " jane@example.com (ECDSA)", false},
 		{"P384", args{marshal(t, sshEC384Key, "jane@example.com"), 0}, "384 " + ssh.FingerprintSHA256(sshEC384Key) + " jane@example.com (ECDSA)", false},
 		{"P521", args{marshal(t, sshEC521Key, "jane@example.com"), 0}, "521 " + ssh.FingerprintSHA256(sshEC521Key) + " jane@example.com (ECDSA)", false},
@@ -181,7 +168,6 @@ func TestFormatFingerprint(t *testing.T) {
 		{"SK-ED25519", args{marshal(t, skEDKey, "jane@example.com"), 0}, "256 " + ssh.FingerprintSHA256(skEDKey) + " jane@example.com (SK-ED25519)", false},
 		{"ED25519-CERT", args{marshal(t, sshCert, "jane@example.com"), 0}, "256 " + ssh.FingerprintSHA256(sshCertPublicKey) + " jane@example.com (ED25519-CERT)", false},
 		{"ECDSA-CERT (fixture)", args{[]byte(fixtureECDSACertificate), DefaultFingerprint}, "256 SHA256:RvkDPGwl/G9d7LUFm1kmWhvOD9I/moPq4yxcb0STwr0 herman (ECDSA-CERT)", false},
-		{"DSA", args{marshal(t, sshDSAKey, "jane@example.com"), 0}, "1024 " + ssh.FingerprintSHA256(sshDSAKey) + " jane@example.com (DSA)", false},
 		{"Base64RawFingerprint", args{marshal(t, sshECKey, ""), Base64RawFingerprint}, "256 " + ssh.FingerprintSHA256(sshECKey) + " no comment (ECDSA)", false},
 		{"Base64RawURLFingerprint", args{marshal(t, sshECKey, ""), Base64RawURLFingerprint}, "256 SHA256:" + base64.RawURLEncoding.EncodeToString(ec256Bytes) + " no comment (ECDSA)", false},
 		{"Base64Fingerprint", args{marshal(t, sshECKey, ""), Base64Fingerprint}, "256 SHA256:" + base64.StdEncoding.EncodeToString(ec256Bytes) + " no comment (ECDSA)", false},
@@ -190,6 +176,18 @@ func TestFormatFingerprint(t *testing.T) {
 		{"EmojiFingerprint", args{marshal(t, sshECKey, ""), EmojiFingerprint}, "256 SHA256:" + emoji.Emoji(ec256Bytes) + " no comment (ECDSA)", false},
 		{"fail input", args{marshal(t, sshECKey, "")[:50], EmojiFingerprint}, "", true},
 		{"fail encoding", args{marshal(t, sshECKey, ""), 100}, "", true},
+	}
+	if mldsa.Supported {
+		_, sshMLDSA44 := generateKey(t, "ML-DSA-44", "", 0)
+		_, sshMLDSA65 := generateKey(t, "ML-DSA-65", "", 0)
+		_, sshMLDSA87 := generateKey(t, "ML-DSA-87", "", 0)
+
+		tests = append(tests,
+			testCase{"ML-DSA-44", args{marshal(t, sshMLDSA44, "jane@example.com"), 0}, "1312 " + ssh.FingerprintSHA256(sshMLDSA44) + " jane@example.com (ML-DSA-44)", false},
+			testCase{"ML-DSA-65", args{marshal(t, sshMLDSA65, "jane@example.com"), 0}, "1952 " + ssh.FingerprintSHA256(sshMLDSA65) + " jane@example.com (ML-DSA-65)", false},
+			testCase{"ML-DSA-87", args{marshal(t, sshMLDSA87, "jane@example.com"), 0}, "2592 " + ssh.FingerprintSHA256(sshMLDSA87) + " jane@example.com (ML-DSA-87)", false},
+		)
+
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
