@@ -1138,7 +1138,7 @@ func userPrincipalNamesOf(t *testing.T, exts []pkix.Extension) []string {
 		if !ext.Id.Equal(asn1.ObjectIdentifier(oidExtensionSubjectAltName)) {
 			continue
 		}
-		sans, err := parseUserPrincipalNames(ext.Value)
+		sans, err := parseUserPrincipalNames(ext)
 		require.NoError(t, err)
 		for _, san := range sans {
 			upns = append(upns, san.Value)
@@ -1186,7 +1186,7 @@ func Test_parseUserPrincipalNames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseUserPrincipalNames(tt.der)
+			got, err := parseUserPrincipalNames(pkix.Extension{Id: asn1.ObjectIdentifier(oidExtensionSubjectAltName), Value: tt.der})
 			tt.assertion(t, err)
 			assert.Equal(t, tt.want, got)
 		})
@@ -1200,7 +1200,9 @@ func TestNewCertificateRequestFromX509_userPrincipalName(t *testing.T) {
 	assert.Equal(t, MultiString{"john@example.com"}, cr.EmailAddresses)
 	assert.Equal(t, []SubjectAlternativeName{
 		{Type: UserPrincipalNameType, Value: "john@corp.example.com"},
-	}, cr.SANs)
+	}, cr.UserPrincipalNames)
+	// SANs is not set from the request.
+	assert.Empty(t, cr.SANs)
 	// The raw extension is kept as well.
 	assert.True(t, cr.hasExtension(oidExtensionSubjectAltName))
 }
@@ -1216,10 +1218,10 @@ func TestNewCertificate_userPrincipalName(t *testing.T) {
 		// Without a template the CSR's subjectAltName extension is kept.
 		{"no template", nil, []string{"john@corp.example.com"}},
 		// .SANs is not populated from the CSR here, so only an explicit
-		// reference to the requested SANs adds the UPN.
-		{"template without requested SANs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson .SANs }}}`,
+		// reference to the requested UPNs adds them.
+		{"template without requested UPNs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson .SANs }}}`,
 			CreateTemplateData("test-device", []string{"john@example.com"}))}, nil},
-		{"template with requested SANs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson (concat .SANs .Insecure.CR.SANs) }}}`,
+		{"template with requested UPNs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson (concat .SANs .Insecure.CR.UserPrincipalNames) }}}`,
 			CreateTemplateData("test-device", []string{"john@example.com"}))}, []string{"john@corp.example.com"}},
 	}
 	for _, tt := range tests {
@@ -1253,17 +1255,11 @@ func issueForTest(t *testing.T, cert *Certificate, pub crypto.PublicKey) *x509.C
 func TestCertificate_GetCertificate_userPrincipalName(t *testing.T) {
 	csr := upnCSR(t, "john@example.com", "john@corp.example.com")
 
-	// A certificate built from the request, after the request's own
-	// subjectAltName extension was dropped: the UPN is only in SANs.
-	fromRequest := NewCertificateRequestFromX509(csr).GetLeafCertificate()
-	fromRequest.Extensions = nil
-
 	tests := []struct {
 		name     string
 		cert     *Certificate
 		wantUPNs []string
 	}{
-		{"from request without its extension", fromRequest, []string{"john@corp.example.com"}},
 		{"built by hand", &Certificate{
 			Subject:        Subject{CommonName: "test-device"},
 			EmailAddresses: []string{"john@example.com"},

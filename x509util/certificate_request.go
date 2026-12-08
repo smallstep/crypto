@@ -46,11 +46,6 @@ type certificateRequest struct {
 
 // CertificateRequest is the JSON representation of an X.509 certificate. It is
 // used to build a certificate request from a template.
-//
-// In a CertificateRequest created by NewCertificateRequestFromX509, like the
-// template variable .Insecure.CR, SANs only holds the subject alternative names
-// the Go standard library does not parse, currently UserPrincipalName SANs. The
-// DNS names, email addresses, IP addresses and URIs are in their own fields.
 type CertificateRequest struct {
 	Version            int                      `json:"version"`
 	Subject            Subject                  `json:"subject"`
@@ -65,6 +60,9 @@ type CertificateRequest struct {
 	ExtKeyUsage        ExtKeyUsage              `json:"extKeyUsage"`
 	UnknownExtKeyUsage UnknownExtKeyUsage       `json:"unknownExtKeyUsage"`
 	BasicConstraints   *BasicConstraints        `json:"basicConstraints"`
+	// UserPrincipalNames is set from a parsed request; it is ignored when
+	// building one.
+	UserPrincipalNames []SubjectAlternativeName `json:"userPrincipalNames"`
 	SignatureAlgorithm SignatureAlgorithm       `json:"signatureAlgorithm"`
 	ChallengePassword  string                   `json:"-"`
 	PublicKey          any                      `json:"-"`
@@ -168,12 +166,12 @@ func NewCertificateRequestFromX509(cr *x509.CertificateRequest) *CertificateRequ
 		EmailAddresses:     cr.EmailAddresses,
 		IPAddresses:        cr.IPAddresses,
 		URIs:               cr.URIs,
-		SANs:               parsed.SANs,
 		Extensions:         newExtensions(cr.Extensions),
 		KeyUsage:           parsed.KeyUsage,
 		ExtKeyUsage:        parsed.ExtKeyUsage,
 		UnknownExtKeyUsage: parsed.UnknownExtKeyUsage,
 		BasicConstraints:   parsed.BasicConstraints,
+		UserPrincipalNames: parsed.UserPrincipalNames,
 		PublicKey:          cr.PublicKey,
 		PublicKeyAlgorithm: cr.PublicKeyAlgorithm,
 		Signature:          cr.Signature,
@@ -435,9 +433,7 @@ type certificateRequestParsedExtensions struct {
 	ExtKeyUsage        ExtKeyUsage
 	UnknownExtKeyUsage UnknownExtKeyUsage
 	BasicConstraints   *BasicConstraints
-	// SANs holds the subject alternative names that are not exposed by the Go
-	// standard library. Currently only UserPrincipalName SANs are parsed.
-	SANs []SubjectAlternativeName
+	UserPrincipalNames []SubjectAlternativeName
 }
 
 func parseCertificateRequestExtensions(exts []pkix.Extension) (cr certificateRequestParsedExtensions, errs error) {
@@ -457,10 +453,8 @@ func parseCertificateRequestExtensions(exts []pkix.Extension) (cr certificateReq
 				errs = errors.Join(errs, err)
 			}
 		case ext.Id.Equal(oidExtensionSubjectAltName):
-			// Valid UPNs are kept even if others in the extension fail.
-			sans, err := parseUserPrincipalNames(ext.Value)
-			cr.SANs = append(cr.SANs, sans...)
-			if err != nil {
+			// The valid UPNs are kept even if parsing fails.
+			if cr.UserPrincipalNames, err = parseUserPrincipalNames(ext); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		}
@@ -469,52 +463,51 @@ func parseCertificateRequestExtensions(exts []pkix.Extension) (cr certificateReq
 	return
 }
 
-// parseUserPrincipalNames returns the UserPrincipalName otherNames in the given
-// subjectAltName extension value. The Go standard library does not expose
-// otherName SANs. Each UPN must be a non-empty UTF8String, the encoding used
-// when creating them; a UPN that is not is skipped and reported in the
-// returned error, and the others are still returned.
-func parseUserPrincipalNames(der []byte) (sans []SubjectAlternativeName, errs error) {
-	err := forEachSAN(der, func(generalName asn1.RawValue) error {
-		if generalName.Class != asn1.ClassContextSpecific || generalName.Tag != 0 {
-			return nil // not an otherName
-		}
-
-		var on otherName
-		if _, err := asn1.UnmarshalWithParams(generalName.FullBytes, &on, "tag:0"); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("failed unmarshaling otherName: %w", err))
-			return nil
-		}
-		if !on.TypeID.Equal(oidUserPrincipalName) {
-			return nil
-		}
-
-		// on.Value is the explicit [0] wrapper of the UPN value.
-		var value asn1.RawValue
-		rest, err := asn1.Unmarshal(on.Value.Bytes, &value)
-		switch {
-		case on.Value.Class != asn1.ClassContextSpecific || on.Value.Tag != 0 || !on.Value.IsCompound:
-			errs = errors.Join(errs, errors.New("failed unmarshaling UserPrincipalName: invalid value tag"))
-		case err != nil:
-			errs = errors.Join(errs, fmt.Errorf("failed unmarshaling UserPrincipalName: %w", err))
-		case len(rest) > 0:
-			errs = errors.Join(errs, errors.New("failed unmarshaling UserPrincipalName: trailing data"))
-		case value.Class != asn1.ClassUniversal || value.Tag != asn1.TagUTF8String:
-			errs = errors.Join(errs, errors.New("failed parsing UserPrincipalName: value is not a UTF8String"))
-		case len(value.Bytes) == 0 || !utf8.Valid(value.Bytes):
-			errs = errors.Join(errs, errors.New("failed parsing UserPrincipalName: empty or invalid UTF-8 value"))
-		default:
-			sans = append(sans, SubjectAlternativeName{
-				Type:  UserPrincipalNameType,
-				Value: string(value.Bytes),
-			})
-		}
-		return nil
-	})
+// parseUserPrincipalNames returns the UserPrincipalName SANs in the given
+// subjectAltName extension. A UPN that cannot be parsed is skipped and reported
+// in the returned error, and the others are still returned.
+func parseUserPrincipalNames(ext pkix.Extension) (sans []SubjectAlternativeName, errs error) {
+	_, otherNames, err := parseSubjectAltName(ext)
 	if err != nil {
-		errs = errors.Join(errs, fmt.Errorf("failed parsing subjectAltName extension: %w", err))
+		errs = fmt.Errorf("failed parsing subjectAltName extension: %w", err)
+	}
+	for _, on := range otherNames {
+		if !on.TypeID.Equal(oidUserPrincipalName) {
+			continue
+		}
+		upn, err := parseUserPrincipalName(on.Value)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("failed parsing UserPrincipalName: %w", err))
+			continue
+		}
+		sans = append(sans, SubjectAlternativeName{
+			Type:  UserPrincipalNameType,
+			Value: upn,
+		})
 	}
 	return sans, errs
+}
+
+// parseUserPrincipalName returns the UPN in the value of an otherName. It must
+// be a non-empty UTF8String, the encoding used when creating them.
+func parseUserPrincipalName(v asn1.RawValue) (string, error) {
+	// v is the explicit [0] wrapper of the UPN value.
+	if v.Class != asn1.ClassContextSpecific || v.Tag != 0 || !v.IsCompound {
+		return "", errors.New("invalid value tag")
+	}
+	var value asn1.RawValue
+	rest, err := asn1.Unmarshal(v.Bytes, &value)
+	switch {
+	case err != nil:
+		return "", err
+	case len(rest) > 0:
+		return "", errors.New("trailing data")
+	case value.Class != asn1.ClassUniversal || value.Tag != asn1.TagUTF8String:
+		return "", errors.New("value is not a UTF8String")
+	case len(value.Bytes) == 0 || !utf8.Valid(value.Bytes):
+		return "", errors.New("empty or invalid UTF-8 value")
+	}
+	return string(value.Bytes), nil
 }
 
 func parseKeyUsageExtension(der cryptobyte.String) (KeyUsage, error) {
