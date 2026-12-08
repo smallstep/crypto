@@ -614,6 +614,13 @@ func Serialize(in any, opts ...Options) (*pem.Block, error) {
 		if p, err = marshalPKCS8PrivateKey(k); err != nil {
 			return nil, err
 		}
+	case *ssh.CompositePrivateKey:
+		// The hybrid ML-DSA-44 and Ed25519 key has no PKCS#8 form. Its only
+		// private key encoding is the OpenSSH format from golang.org/x/crypto/ssh.
+		if ctx.pkcs8 {
+			return nil, fmt.Errorf("cannot serialize type '*ssh.CompositePrivateKey' as a PKCS#8 private key")
+		}
+		return SerializeOpenSSHPrivateKey(k, withContext(ctx))
 	case ed25519.PrivateKey:
 		isPrivateKey = true
 		if !ctx.pkcs8 && ctx.openSSH {
