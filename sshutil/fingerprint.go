@@ -93,7 +93,16 @@ func FormatCertificateFingerprint(in []byte, encoding FingerprintEncoding) (stri
 func formatFingerprint(in []byte, encoding FingerprintEncoding, asCertificate bool) (string, error) {
 	key, comment, _, _, err := ssh.ParseAuthorizedKey(in)
 	if err != nil {
-		return "", fmt.Errorf("error parsing public key: %w", err)
+		// golang.org/x/crypto/ssh no longer parses "ssh-dss" keys, so
+		// fall back to parsing those ourselves.
+		dsaKey, dsaComment, isDSA, dsaErr := parseDSAAuthorizedKey(in)
+		switch {
+		case !isDSA:
+			return "", fmt.Errorf("error parsing public key: %w", err)
+		case dsaErr != nil:
+			return "", fmt.Errorf("error parsing public key: %w", dsaErr)
+		}
+		key, comment = dsaKey, dsaComment
 	}
 	cert, keyIsCertificate := key.(*ssh.Certificate)
 	if asCertificate && !keyIsCertificate {

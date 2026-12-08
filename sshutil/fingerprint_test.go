@@ -152,11 +152,7 @@ func TestFormatFingerprint(t *testing.T) {
 	if err := dsa.GenerateKey(dsaKey, rand.Reader); err != nil {
 		t.Fatal(err)
 	}
-	dsaSigner, err := ssh.NewSignerFromKey(dsaKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshDSAKey := dsaSigner.PublicKey()
+	sshDSAKey := newDSAPublicKey(&dsaKey.PublicKey)
 
 	ec256Bytes, err := base64.RawStdEncoding.DecodeString(ssh.FingerprintSHA256(sshECKey)[7:])
 	if err != nil {
