@@ -2,6 +2,7 @@ package sshutil
 
 import (
 	"crypto"
+	"crypto/dsa" //nolint:staticcheck // support for DSA fingerprints
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -17,7 +18,7 @@ import (
 // *agent.Key.
 func CryptoPublicKey(pub any) (crypto.PublicKey, error) {
 	switch p := pub.(type) {
-	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey, *mldsa.PublicKey:
+	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey, *mldsa.PublicKey, *dsa.PublicKey:
 		return pub, nil
 	case ssh.CryptoPublicKey:
 		return p.CryptoPublicKey(), nil
