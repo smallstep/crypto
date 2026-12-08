@@ -1,6 +1,7 @@
 package sshutil
 
 import (
+	"crypto/dsa" //nolint:staticcheck // support for DSA fingerprints
 	"crypto/rsa"
 	"crypto/sha256"
 	"fmt"
@@ -93,7 +94,16 @@ func FormatCertificateFingerprint(in []byte, encoding FingerprintEncoding) (stri
 func formatFingerprint(in []byte, encoding FingerprintEncoding, asCertificate bool) (string, error) {
 	key, comment, _, _, err := ssh.ParseAuthorizedKey(in)
 	if err != nil {
-		return "", fmt.Errorf("error parsing public key: %w", err)
+		// golang.org/x/crypto/ssh no longer parses "ssh-dss" keys, so
+		// fall back to parsing those ourselves.
+		dsaKey, dsaComment, isDSA, dsaErr := parseDSAAuthorizedKey(in)
+		switch {
+		case !isDSA:
+			return "", fmt.Errorf("error parsing public key: %w", err)
+		case dsaErr != nil:
+			return "", fmt.Errorf("error parsing public key: %w", dsaErr)
+		}
+		key, comment = dsaKey, dsaComment
 	}
 	cert, keyIsCertificate := key.(*ssh.Certificate)
 	if asCertificate && !keyIsCertificate {
@@ -165,6 +175,17 @@ func publicKeyTypeAndSize(key ssh.PublicKey) (string, int, error) {
 		typ, size = "ML-DSA-65", mldsa.MLDSA65().PublicKeySize()
 	case ssh.KeyAlgoMLDSA87:
 		typ, size = "ML-DSA-87", mldsa.MLDSA87().PublicKeySize()
+	case ssh.InsecureKeyAlgoDSA: //nolint:staticcheck // compatibility with older tooling
+		typ = "DSA"
+		cpk, err := CryptoPublicKey(key)
+		if err != nil {
+			return "", 0, err
+		}
+		k, ok := cpk.(*dsa.PublicKey)
+		if !ok {
+			return "", 0, errors.New("unsupported key: not a DSA public key")
+		}
+		size = k.Parameters.P.BitLen()
 	default:
 		return "", 0, errors.Errorf("public key %s is not supported", key.Type())
 	}
