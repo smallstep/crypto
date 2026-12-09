@@ -91,6 +91,8 @@ func skipSignatureAlgorithm(t *testing.T, s apiv1.SignatureAlgorithm) {
 		supported = testSupportEd25519
 	case apiv1.MLDSA44, apiv1.MLDSA65, apiv1.MLDSA87:
 		supported = testSupportMLDSA
+	default:
+		supported = true
 	}
 	if !supported {
 		t.Skipf("SignatureAlgorith %s is not supported", s)
