@@ -11,13 +11,15 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"go.step.sm/crypto/mldsa"
 )
 
 // CryptoPublicKey returns the crypto.PublicKey version of an ssh.PublicKey or
 // *agent.Key.
 func CryptoPublicKey(pub any) (crypto.PublicKey, error) {
 	switch p := pub.(type) {
-	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey, *dsa.PublicKey:
+	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey, *mldsa.PublicKey, *dsa.PublicKey:
 		return pub, nil
 	case ssh.CryptoPublicKey:
 		return p.CryptoPublicKey(), nil
