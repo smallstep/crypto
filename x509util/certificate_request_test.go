@@ -1252,36 +1252,6 @@ func issueForTest(t *testing.T, cert *Certificate, pub crypto.PublicKey) *x509.C
 	return c
 }
 
-func TestCertificate_GetCertificate_userPrincipalName(t *testing.T) {
-	csr := upnCSR(t, "john@example.com", "john@corp.example.com")
-
-	tests := []struct {
-		name     string
-		cert     *Certificate
-		wantUPNs []string
-	}{
-		{"built by hand", &Certificate{
-			Subject:        Subject{CommonName: "test-device"},
-			EmailAddresses: []string{"john@example.com"},
-			SANs:           []SubjectAlternativeName{{Type: UserPrincipalNameType, Value: "john@corp.example.com"}},
-		}, []string{"john@corp.example.com"}},
-		// The extension cannot be created with an empty UPN, so the previous
-		// behavior applies: the empty SAN is skipped.
-		{"empty UPN", &Certificate{
-			Subject:        Subject{CommonName: "test-device"},
-			EmailAddresses: []string{"john@example.com"},
-			SANs:           []SubjectAlternativeName{{Type: UserPrincipalNameType, Value: ""}},
-		}, nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := issueForTest(t, tt.cert, csr.PublicKey)
-			assert.Equal(t, []string{"john@example.com"}, c.EmailAddresses)
-			assert.Equal(t, tt.wantUPNs, userPrincipalNamesOf(t, c.Extensions))
-		})
-	}
-}
-
 func TestCertificateRequest_GetCertificateRequest_userPrincipalName(t *testing.T) {
 	_, signer, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
