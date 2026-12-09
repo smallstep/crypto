@@ -12,6 +12,6 @@ import (
 type P11WithMLDSA interface {
 }
 
-func generateMLDSAKey(ctx P11, public, private crypto11.AttributeSet, params mldsa.Parameters) (crypto11.Signer, error) {
+func generateMLDSAKey(P11, crypto11.AttributeSet, crypto11.AttributeSet, mldsa.Parameters) (crypto11.Signer, error) {
 	return nil, errors.New("mldsa is not supported")
 }

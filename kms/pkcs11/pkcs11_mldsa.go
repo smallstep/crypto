@@ -13,5 +13,5 @@ type P11WithMLDSA interface {
 }
 
 func generateMLDSAKey(ctx P11, public, private crypto11.AttributeSet, params mldsa.Parameters) (crypto11.Signer, error) {
-	return ctx.GenerateMLDSAKeyPairWithAttributes(public, private, mldsa.MLDSA44())
+	return ctx.GenerateMLDSAKeyPairWithAttributes(public, private, params)
 }

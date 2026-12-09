@@ -46,6 +46,9 @@ func TestSignatureAlgorithm_String(t *testing.T) {
 		{"ECDSAWithSHA384", ECDSAWithSHA384, "ECDSA-SHA384"},
 		{"ECDSAWithSHA512", ECDSAWithSHA512, "ECDSA-SHA512"},
 		{"PureEd25519", PureEd25519, "Ed25519"},
+		{"MLDSA44", MLDSA44, "ML-DSA-44"},
+		{"MLDSA44", MLDSA65, "ML-DSA-65"},
+		{"MLDSA44", MLDSA87, "ML-DSA-87"},
 		{"unknown", SignatureAlgorithm(100), "unknown(100)"},
 	}
 	for _, tt := range tests {

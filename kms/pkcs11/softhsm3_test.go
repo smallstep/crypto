@@ -14,7 +14,8 @@ import (
 
 var softHSM3Once sync.Once
 
-// mustPKCS11 configures a *PKCS11 KMS to be used with SoftHSM3. To initialize
+// mustPKCS11 configures a *PKCS11 KMS to be used with SoftHSM3. This tests uses
+// SoftHSM3 from https://github.com/pqctoday-org/pqctoday-hsm. To initialize,
 // these tests, we should run:
 //
 //	softhsm2-util --init-token --free \

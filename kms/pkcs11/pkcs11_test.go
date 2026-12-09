@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -310,6 +311,16 @@ func TestPKCS11_GetPublicKey(t *testing.T) {
 	}
 }
 
+func mustPublicKey[T any](t *testing.T, k crypto.PublicKey) T {
+	t.Helper()
+	if kk, ok := k.(T); ok {
+		return kk
+	}
+	var zero T
+	t.Fatalf("invalid public key type %T, expected %T", k, zero)
+	return zero
+}
+
 func TestPKCS11_CreateKey(t *testing.T) {
 	k := setupPKCS11(t)
 
@@ -547,6 +558,43 @@ func TestPKCS11_CreateKey(t *testing.T) {
 				return
 			}
 			if got != nil {
+				switch tt.args.req.SignatureAlgorithm {
+				case apiv1.SHA256WithRSA, apiv1.SHA384WithRSA, apiv1.SHA512WithRSA,
+					apiv1.SHA256WithRSAPSS, apiv1.SHA384WithRSAPSS, apiv1.SHA512WithRSAPSS:
+					k := mustPublicKey[*rsa.PublicKey](t, got.PublicKey)
+					if tt.args.req.Bits == 0 {
+						assert.Equal(t, DefaultRSASize, 8*k.Size())
+					} else {
+						assert.Equal(t, tt.args.req.Bits, 8*k.Size())
+					}
+				case apiv1.ECDSAWithSHA256, apiv1.UnspecifiedSignAlgorithm:
+					k := mustPublicKey[*ecdsa.PublicKey](t, got.PublicKey)
+					assert.Equal(t, elliptic.P256(), k.Curve)
+				case apiv1.ECDSAWithSHA384:
+					k := mustPublicKey[*ecdsa.PublicKey](t, got.PublicKey)
+					assert.Equal(t, elliptic.P384(), k.Curve)
+				case apiv1.ECDSAWithSHA512:
+					k := mustPublicKey[*ecdsa.PublicKey](t, got.PublicKey)
+					assert.Equal(t, elliptic.P521(), k.Curve)
+				case apiv1.PureEd25519:
+					mustPublicKey[ed25519.PublicKey](t, got.PublicKey)
+				case apiv1.MLDSA44:
+					if mldsa.Supported {
+						k := mustPublicKey[*mldsa.PublicKey](t, got.PublicKey)
+						assert.Equal(t, mldsa.MLDSA44(), k.Parameters())
+					}
+				case apiv1.MLDSA65:
+					if mldsa.Supported {
+						k := mustPublicKey[*mldsa.PublicKey](t, got.PublicKey)
+						assert.Equal(t, mldsa.MLDSA65(), k.Parameters())
+					}
+				case apiv1.MLDSA87:
+					if mldsa.Supported {
+						k := mustPublicKey[*mldsa.PublicKey](t, got.PublicKey)
+						assert.Equal(t, mldsa.MLDSA87(), k.Parameters())
+					}
+				}
+
 				got.PublicKey = tt.want.PublicKey
 			}
 			if !reflect.DeepEqual(got, tt.want) {
@@ -639,7 +687,7 @@ func TestPKCS11_CreateSigner(t *testing.T) {
 		{"MLDSA44", args{&apiv1.CreateSignerRequest{
 			SigningKey: "pkcs11:id=7377;object=mldsa44-key",
 		}}, apiv1.MLDSA44, crypto.Hash(0), false},
-		{"MKDSA65", args{&apiv1.CreateSignerRequest{
+		{"MLDSA65", args{&apiv1.CreateSignerRequest{
 			SigningKey: "pkcs11:id=7378;object=mldsa65-key",
 		}}, apiv1.MLDSA65, crypto.Hash(0), false},
 		{"MLDSA87", args{&apiv1.CreateSignerRequest{

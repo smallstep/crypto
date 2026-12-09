@@ -9,9 +9,10 @@ import (
 	"crypto/rsa"
 	"fmt"
 
-	"go.step.sm/crypto/mldsa"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"go.step.sm/crypto/mldsa"
 )
 
 // CryptoPublicKey returns the crypto.PublicKey version of an ssh.PublicKey or

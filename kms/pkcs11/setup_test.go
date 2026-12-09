@@ -74,6 +74,8 @@ func skipPublicKey(t *testing.T, p crypto.PublicKey) {
 		supported = testSupportEd25519
 	case *mldsa.PublicKey:
 		supported = testSupportMLDSA
+	default:
+		supported = true
 	}
 	if !supported {
 		t.Skipf("key of type %T is not supported", p)
