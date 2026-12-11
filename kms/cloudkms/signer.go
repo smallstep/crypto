@@ -4,8 +4,6 @@ package cloudkms
 
 import (
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
 	"io"
 
@@ -71,7 +69,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 	if err != nil {
 		return nil, errors.Wrap(err, "cloudKMS Sign failed")
 	}
-	digest, opts, err = truncateECDSADigest(s.Public(), digest, opts)
+	digest, opts, err = cryptoutil.TruncateECDSADigest(s.Public(), digest, opts)
 	if err != nil {
 		return nil, errors.Wrap(err, "cloudKMS Sign failed")
 	}
@@ -110,43 +108,6 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 	}
 
 	return response.Signature, nil
-}
-
-// truncateECDSADigest maps a digest produced by a hash function that is longer
-// than the native hash of an ECDSA P-256 or P-384 key to the native one. Cloud
-// KMS requires the digest type to match the key algorithm, e.g. SHA-384 for
-// EC_SIGN_P384_SHA384, but ECDSA only uses the leftmost bits of the digest up
-// to the bit length of the curve order. So signing the truncated digest as the
-// native hash results in a valid signature using the longer hash, e.g. an
-// ECDSA P-384 with SHA-512 signature. It returns an error if the length of the
-// digest does not match the size of the SHA-384 or SHA-512 hash.
-func truncateECDSADigest(key crypto.PublicKey, digest []byte, opts crypto.SignerOpts) ([]byte, crypto.SignerOpts, error) {
-	k, ok := key.(*ecdsa.PublicKey)
-	if !ok {
-		return digest, opts, nil
-	}
-
-	var native crypto.Hash
-	switch k.Curve {
-	case elliptic.P256():
-		native = crypto.SHA256
-	case elliptic.P384():
-		native = crypto.SHA384
-	default:
-		return digest, opts, nil
-	}
-
-	switch h := opts.HashFunc(); h {
-	case crypto.SHA384, crypto.SHA512:
-		if len(digest) != h.Size() {
-			return nil, nil, errors.Errorf("invalid digest length %d for %v, expected %d", len(digest), h, h.Size())
-		}
-		if h.Size() > native.Size() {
-			return digest[:native.Size()], native, nil
-		}
-	}
-
-	return digest, opts, nil
 }
 
 // SignatureAlgorithm returns the algorithm that must be specified in a

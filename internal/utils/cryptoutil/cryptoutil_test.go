@@ -93,3 +93,54 @@ func TestSignerOpts_verify(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateECDSADigest(t *testing.T) {
+	p256 := &ecdsa.PublicKey{Curve: elliptic.P256()}
+	p384 := &ecdsa.PublicKey{Curve: elliptic.P384()}
+	p521 := &ecdsa.PublicKey{Curve: elliptic.P521()}
+	rsaKey := &rsa.PublicKey{}
+	sha256Digest := bytes.Repeat([]byte{1}, 32)
+	sha384Digest := bytes.Repeat([]byte{2}, 48)
+	sha512Digest := bytes.Repeat([]byte{3}, 64)
+	pssOpts := &rsa.PSSOptions{Hash: crypto.SHA512}
+
+	tests := []struct {
+		name       string
+		key        crypto.PublicKey
+		digest     []byte
+		opts       crypto.SignerOpts
+		wantDigest []byte
+		wantOpts   crypto.SignerOpts
+		wantErr    bool
+	}{
+		{"P-256 sha256", p256, sha256Digest, crypto.SHA256, sha256Digest, crypto.SHA256, false},
+		{"P-256 sha384", p256, sha384Digest, crypto.SHA384, sha384Digest[:32], crypto.SHA256, false},
+		{"P-256 sha512", p256, sha512Digest, crypto.SHA512, sha512Digest[:32], crypto.SHA256, false},
+		{"P-384 sha256", p384, sha256Digest, crypto.SHA256, sha256Digest, crypto.SHA256, false},
+		{"P-384 sha384", p384, sha384Digest, crypto.SHA384, sha384Digest, crypto.SHA384, false},
+		{"P-384 sha512", p384, sha512Digest, crypto.SHA512, sha512Digest[:48], crypto.SHA384, false},
+		{"P-521 sha512", p521, sha512Digest, crypto.SHA512, sha512Digest, crypto.SHA512, false},
+		{"rsa sha512", rsaKey, sha512Digest, crypto.SHA512, sha512Digest, crypto.SHA512, false},
+		{"rsa-pss sha512", rsaKey, sha512Digest, pssOpts, sha512Digest, pssOpts, false},
+		{"rsa sha512 wrong length", rsaKey, sha256Digest, crypto.SHA512, sha256Digest, crypto.SHA512, false},
+		{"ed25519", ed25519.PublicKey{}, []byte("message"), crypto.Hash(0), []byte("message"), crypto.Hash(0), false},
+		{"fail P-256 sha512 short", p256, make([]byte, 40), crypto.SHA512, nil, nil, true},
+		{"fail P-256 sha384 long", p256, sha512Digest, crypto.SHA384, nil, nil, true},
+		{"fail P-384 sha384 short", p384, sha256Digest, crypto.SHA384, nil, nil, true},
+		{"fail P-384 sha512 short", p384, sha384Digest, crypto.SHA512, nil, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			digest, opts, err := TruncateECDSADigest(tt.key, tt.digest, tt.opts)
+			if tt.wantErr {
+				assert.ErrorContains(t, err, "invalid digest length")
+				assert.Nil(t, digest)
+				assert.Nil(t, opts)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantDigest, digest)
+			assert.Equal(t, tt.wantOpts, opts)
+		})
+	}
+}
