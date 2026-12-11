@@ -25,6 +25,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"go.step.sm/crypto/keyutil"
+	"go.step.sm/crypto/tpm/tss2"
 	"go.step.sm/crypto/x25519"
 
 	"go.step.sm/crypto/internal/testutil"
@@ -514,6 +515,32 @@ func TestParse(t *testing.T) {
 				err:     errors.New("error parsing PEM: key is not 32 bytes"),
 			}
 		},
+		"success-tss2-rsa-private-key": func(t *testing.T) *ParseTest {
+			b, err := os.ReadFile("testdata/tss2.rsa2048.pem")
+			require.NoError(t, err)
+			return &ParseTest{
+				in:      b,
+				opts:    nil,
+				cmpType: &tss2.TPMKey{},
+			}
+		},
+		"success-tss2-ecdsa-private-key": func(t *testing.T) *ParseTest {
+			b, err := os.ReadFile("testdata/tss2.p256.pem")
+			require.NoError(t, err)
+			return &ParseTest{
+				in:      b,
+				opts:    nil,
+				cmpType: &tss2.TPMKey{},
+			}
+		},
+		"fail-tss2-private-key": func(t *testing.T) *ParseTest {
+			return &ParseTest{
+				in:      []byte("-----BEGIN TSS2 PRIVATE KEY-----\nbm90LWEta2V5Cg==\n-----END TSS2 PRIVATE KEY-----"),
+				opts:    []Options{},
+				cmpType: nil,
+				err:     errors.New("error parsing PEM: malformed TSS2 key"),
+			}
+		},
 		"fail-nebula-key-size": func(t *testing.T) *ParseTest {
 			b, err := os.ReadFile("testdata/badnebula.key")
 			require.NoError(t, err)
@@ -919,6 +946,48 @@ func TestParseKey_x509(t *testing.T) {
 	key, err = ParseKey([]byte(testCSRKeytool))
 	require.NoError(t, err)
 	assert.Equal(t, csr.PublicKey, key)
+}
+
+// The TSS2 keys in testdata come from tpm/tss2/tss2_test.go; they need a TPM
+// to generate (see the openssl tpm2 provider commands there).
+func TestRead_tss2(t *testing.T) {
+	tests := []struct {
+		filename string
+		wantPub  any
+	}{
+		{"testdata/tss2.rsa2048.pem", &rsa.PublicKey{}},
+		{"testdata/tss2.p256.pem", &ecdsa.PublicKey{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.filename, func(t *testing.T) {
+			b, err := os.ReadFile(tt.filename)
+			require.NoError(t, err)
+			block, _ := pem.Decode(b)
+			require.NotNil(t, block)
+			want, err := tss2.ParsePrivateKey(block.Bytes)
+			require.NoError(t, err)
+
+			key, err := Read(tt.filename)
+			require.NoError(t, err)
+			require.IsType(t, &tss2.TPMKey{}, key)
+			assert.Equal(t, want, key)
+
+			pub, err := key.(*tss2.TPMKey).Public()
+			require.NoError(t, err)
+			assert.IsType(t, tt.wantPub, pub)
+
+			key, err = ParseKey(b)
+			require.NoError(t, err)
+			assert.Equal(t, want, key)
+
+			// The PEM produced by the tss2 package must parse back to the same key.
+			encoded, err := want.EncodeToMemory()
+			require.NoError(t, err)
+			key, err = Parse(encoded)
+			require.NoError(t, err)
+			assert.Equal(t, want, key)
+		})
+	}
 }
 
 func TestParseSSH(t *testing.T) {
