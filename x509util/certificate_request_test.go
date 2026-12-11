@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"net/url"
 	"os"
@@ -1080,4 +1081,188 @@ func Test_parseBasicConstraintsExtension(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// upnOtherName encodes an otherName GeneralName with the given type and the
+// given DER value wrapped in the explicit [0] tag.
+func upnOtherName(t *testing.T, typeID asn1.ObjectIdentifier, value []byte) asn1.RawValue {
+	t.Helper()
+	explicit, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: value})
+	require.NoError(t, err)
+	oid, err := asn1.Marshal(typeID)
+	require.NoError(t, err)
+	return asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: append(oid, explicit...)}
+}
+
+func upnUTF8(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := asn1.MarshalWithParams(s, "utf8")
+	require.NoError(t, err)
+	return b
+}
+
+func upnSANExtensionValue(t *testing.T, generalNames ...asn1.RawValue) []byte {
+	t.Helper()
+	b, err := asn1.Marshal(generalNames)
+	require.NoError(t, err)
+	return b
+}
+
+// upnCSR returns a parsed CSR with an email SAN and a UserPrincipalName SAN.
+func upnCSR(t *testing.T, email, upn string) *x509.CertificateRequest {
+	t.Helper()
+	_, signer, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "test-device"},
+		ExtraExtensions: []pkix.Extension{{
+			Id: asn1.ObjectIdentifier(oidExtensionSubjectAltName),
+			Value: upnSANExtensionValue(t,
+				asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, Bytes: []byte(email)},
+				upnOtherName(t, asn1.ObjectIdentifier(oidUserPrincipalName), upnUTF8(t, upn)),
+			),
+		}},
+	}, signer)
+	require.NoError(t, err)
+	csr, err := x509.ParseCertificateRequest(der)
+	require.NoError(t, err)
+	return csr
+}
+
+// userPrincipalNamesOf returns the UPNs in the subjectAltName extension of
+// the given extensions.
+func userPrincipalNamesOf(t *testing.T, exts []pkix.Extension) []string {
+	t.Helper()
+	var upns []string
+	for _, ext := range exts {
+		if !ext.Id.Equal(asn1.ObjectIdentifier(oidExtensionSubjectAltName)) {
+			continue
+		}
+		names, err := parseUserPrincipalNames(ext)
+		require.NoError(t, err)
+		upns = append(upns, names...)
+	}
+	return upns
+}
+
+func Test_parseUserPrincipalNames(t *testing.T) {
+	upnOID := asn1.ObjectIdentifier(oidUserPrincipalName)
+	email := asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, Bytes: []byte("john@example.com")}
+	ia5, err := asn1.MarshalWithParams("john@corp.example.com", "ia5")
+	require.NoError(t, err)
+	invalidUTF8, err := asn1.Marshal(asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte("john\xff@corp.example.com")})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		der       []byte
+		want      MultiString
+		assertion assert.ErrorAssertionFunc
+	}{
+		{"ok no UPN", upnSANExtensionValue(t, email), nil, assert.NoError},
+		{"ok one UPN", upnSANExtensionValue(t, email, upnOtherName(t, upnOID, upnUTF8(t, "john@corp.example.com"))),
+			MultiString{"john@corp.example.com"}, assert.NoError},
+		{"ok several UPNs in order", upnSANExtensionValue(t,
+			upnOtherName(t, upnOID, upnUTF8(t, "a@corp.example.com")), email,
+			upnOtherName(t, upnOID, upnUTF8(t, "b@corp.example.com"))),
+			MultiString{"a@corp.example.com", "b@corp.example.com"}, assert.NoError},
+		{"ok other otherName types are ignored", upnSANExtensionValue(t,
+			upnOtherName(t, asn1.ObjectIdentifier(oidPermanentIdentifier), upnUTF8(t, "something")),
+			upnOtherName(t, upnOID, upnUTF8(t, "john@corp.example.com"))),
+			MultiString{"john@corp.example.com"}, assert.NoError},
+		{"fail not a UTF8String", upnSANExtensionValue(t, upnOtherName(t, upnOID, ia5)), nil, assert.Error},
+		{"fail empty", upnSANExtensionValue(t, upnOtherName(t, upnOID, upnUTF8(t, ""))), nil, assert.Error},
+		{"fail invalid UTF-8", upnSANExtensionValue(t, upnOtherName(t, upnOID, invalidUTF8)), nil, assert.Error},
+		{"fail keeps the valid UPNs", upnSANExtensionValue(t,
+			upnOtherName(t, upnOID, ia5),
+			upnOtherName(t, upnOID, upnUTF8(t, "john@corp.example.com"))),
+			MultiString{"john@corp.example.com"}, assert.Error},
+		{"fail malformed extension", []byte{0x30, 0x03, 0x01}, nil, assert.Error},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseUserPrincipalNames(pkix.Extension{Id: asn1.ObjectIdentifier(oidExtensionSubjectAltName), Value: tt.der})
+			tt.assertion(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestNewCertificateRequestFromX509_userPrincipalName(t *testing.T) {
+	csr := upnCSR(t, "john@example.com", "john@corp.example.com")
+
+	cr := NewCertificateRequestFromX509(csr)
+	assert.Equal(t, MultiString{"john@example.com"}, cr.EmailAddresses)
+	assert.Equal(t, MultiString{"john@corp.example.com"}, cr.UserPrincipalNames)
+	// SANs is not set from the request.
+	assert.Empty(t, cr.SANs)
+	// The raw extension is kept as well.
+	assert.True(t, cr.hasExtension(oidExtensionSubjectAltName))
+}
+
+func TestNewCertificate_userPrincipalName(t *testing.T) {
+	csr := upnCSR(t, "john@example.com", "john@corp.example.com")
+
+	tests := []struct {
+		name string
+		opts []Option
+		want []string
+	}{
+		// Without a template the CSR's subjectAltName extension is kept.
+		{"no template", nil, []string{"john@corp.example.com"}},
+		// .SANs is not populated from the CSR here, so only an explicit
+		// reference to the requested UPNs adds them.
+		{"template without requested UPNs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson .SANs }}}`,
+			CreateTemplateData("test-device", []string{"john@example.com"}))}, nil},
+		{"template with requested UPNs", []Option{WithTemplate(`{{- $sans := .SANs }}
+{{- range .Insecure.CR.UserPrincipalNames }}{{ $sans = append $sans (dict "type" "userPrincipalName" "value" .) }}{{ end -}}
+{"subject": {{ toJson .Subject }}, "sans": {{ toJson $sans }}}`,
+			CreateTemplateData("test-device", []string{"john@example.com"}))}, []string{"john@corp.example.com"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cert, err := NewCertificate(csr, tt.opts...)
+			require.NoError(t, err)
+			c := issueForTest(t, cert, csr.PublicKey)
+
+			assert.Equal(t, []string{"john@example.com"}, c.EmailAddresses)
+			assert.Equal(t, tt.want, userPrincipalNamesOf(t, c.Extensions))
+		})
+	}
+}
+
+// issueForTest signs the certificate with a throwaway issuer, to see the names
+// as a CA would issue them.
+func issueForTest(t *testing.T, cert *Certificate, pub crypto.PublicKey) *x509.Certificate {
+	t.Helper()
+	tmpl := cert.GetCertificate()
+	tmpl.SerialNumber = big.NewInt(1)
+	issuerPub, issuerKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	issuer := &x509.Certificate{Subject: pkix.Name{CommonName: "issuer"}, PublicKey: issuerPub}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, issuer, pub, issuerKey)
+	require.NoError(t, err)
+	c, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return c
+}
+
+func TestCertificateRequest_GetCertificateRequest_userPrincipalName(t *testing.T) {
+	_, signer, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	cr := &CertificateRequest{
+		Subject:        Subject{CommonName: "test-device"},
+		EmailAddresses: []string{"john@example.com"},
+		SANs: []SubjectAlternativeName{
+			{Type: UserPrincipalNameType, Value: "john@corp.example.com"},
+		},
+		Signer: signer,
+	}
+	csr, err := cr.GetCertificateRequest()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"john@example.com"}, csr.EmailAddresses)
+	assert.Equal(t, []string{"john@corp.example.com"}, userPrincipalNamesOf(t, csr.Extensions))
+	// The request is not modified.
+	assert.False(t, cr.hasExtension(oidExtensionSubjectAltName))
 }
