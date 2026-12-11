@@ -1138,20 +1138,15 @@ func userPrincipalNamesOf(t *testing.T, exts []pkix.Extension) []string {
 		if !ext.Id.Equal(asn1.ObjectIdentifier(oidExtensionSubjectAltName)) {
 			continue
 		}
-		sans, err := parseUserPrincipalNames(ext)
+		names, err := parseUserPrincipalNames(ext)
 		require.NoError(t, err)
-		for _, san := range sans {
-			upns = append(upns, san.Value)
-		}
+		upns = append(upns, names...)
 	}
 	return upns
 }
 
 func Test_parseUserPrincipalNames(t *testing.T) {
 	upnOID := asn1.ObjectIdentifier(oidUserPrincipalName)
-	upn := func(s string) SubjectAlternativeName {
-		return SubjectAlternativeName{Type: UserPrincipalNameType, Value: s}
-	}
 	email := asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, Bytes: []byte("john@example.com")}
 	ia5, err := asn1.MarshalWithParams("john@corp.example.com", "ia5")
 	require.NoError(t, err)
@@ -1161,27 +1156,27 @@ func Test_parseUserPrincipalNames(t *testing.T) {
 	tests := []struct {
 		name      string
 		der       []byte
-		want      []SubjectAlternativeName
+		want      MultiString
 		assertion assert.ErrorAssertionFunc
 	}{
 		{"ok no UPN", upnSANExtensionValue(t, email), nil, assert.NoError},
 		{"ok one UPN", upnSANExtensionValue(t, email, upnOtherName(t, upnOID, upnUTF8(t, "john@corp.example.com"))),
-			[]SubjectAlternativeName{upn("john@corp.example.com")}, assert.NoError},
+			MultiString{"john@corp.example.com"}, assert.NoError},
 		{"ok several UPNs in order", upnSANExtensionValue(t,
 			upnOtherName(t, upnOID, upnUTF8(t, "a@corp.example.com")), email,
 			upnOtherName(t, upnOID, upnUTF8(t, "b@corp.example.com"))),
-			[]SubjectAlternativeName{upn("a@corp.example.com"), upn("b@corp.example.com")}, assert.NoError},
+			MultiString{"a@corp.example.com", "b@corp.example.com"}, assert.NoError},
 		{"ok other otherName types are ignored", upnSANExtensionValue(t,
 			upnOtherName(t, asn1.ObjectIdentifier(oidPermanentIdentifier), upnUTF8(t, "something")),
 			upnOtherName(t, upnOID, upnUTF8(t, "john@corp.example.com"))),
-			[]SubjectAlternativeName{upn("john@corp.example.com")}, assert.NoError},
+			MultiString{"john@corp.example.com"}, assert.NoError},
 		{"fail not a UTF8String", upnSANExtensionValue(t, upnOtherName(t, upnOID, ia5)), nil, assert.Error},
 		{"fail empty", upnSANExtensionValue(t, upnOtherName(t, upnOID, upnUTF8(t, ""))), nil, assert.Error},
 		{"fail invalid UTF-8", upnSANExtensionValue(t, upnOtherName(t, upnOID, invalidUTF8)), nil, assert.Error},
 		{"fail keeps the valid UPNs", upnSANExtensionValue(t,
 			upnOtherName(t, upnOID, ia5),
 			upnOtherName(t, upnOID, upnUTF8(t, "john@corp.example.com"))),
-			[]SubjectAlternativeName{upn("john@corp.example.com")}, assert.Error},
+			MultiString{"john@corp.example.com"}, assert.Error},
 		{"fail malformed extension", []byte{0x30, 0x03, 0x01}, nil, assert.Error},
 	}
 	for _, tt := range tests {
@@ -1198,9 +1193,7 @@ func TestNewCertificateRequestFromX509_userPrincipalName(t *testing.T) {
 
 	cr := NewCertificateRequestFromX509(csr)
 	assert.Equal(t, MultiString{"john@example.com"}, cr.EmailAddresses)
-	assert.Equal(t, []SubjectAlternativeName{
-		{Type: UserPrincipalNameType, Value: "john@corp.example.com"},
-	}, cr.UserPrincipalNames)
+	assert.Equal(t, MultiString{"john@corp.example.com"}, cr.UserPrincipalNames)
 	// SANs is not set from the request.
 	assert.Empty(t, cr.SANs)
 	// The raw extension is kept as well.
@@ -1221,7 +1214,9 @@ func TestNewCertificate_userPrincipalName(t *testing.T) {
 		// reference to the requested UPNs adds them.
 		{"template without requested UPNs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson .SANs }}}`,
 			CreateTemplateData("test-device", []string{"john@example.com"}))}, nil},
-		{"template with requested UPNs", []Option{WithTemplate(`{"subject": {{ toJson .Subject }}, "sans": {{ toJson (concat .SANs .Insecure.CR.UserPrincipalNames) }}}`,
+		{"template with requested UPNs", []Option{WithTemplate(`{{- $sans := .SANs }}
+{{- range .Insecure.CR.UserPrincipalNames }}{{ $sans = append $sans (dict "type" "userPrincipalName" "value" .) }}{{ end -}}
+{"subject": {{ toJson .Subject }}, "sans": {{ toJson $sans }}}`,
 			CreateTemplateData("test-device", []string{"john@example.com"}))}, []string{"john@corp.example.com"}},
 	}
 	for _, tt := range tests {
