@@ -311,3 +311,159 @@ func TestSigner_SignatureAlgorithm(t *testing.T) {
 		})
 	}
 }
+
+func Test_signer_Sign_truncatedECDSA(t *testing.T) {
+	keyName := "projects/p/locations/l/keyRings/k/cryptoKeys/c/cryptoKeyVersions/1"
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	p521Key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+
+	// newClient returns a client that signs the received digest with the given
+	// key, failing if the digest type is not the expected one, like Cloud KMS.
+	newClient := func(key *ecdsa.PrivateKey, want crypto.Hash) *MockClient {
+		return &MockClient{
+			asymmetricSign: func(_ context.Context, r *kmspb.AsymmetricSignRequest, _ ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error) {
+				var digest []byte
+				switch want {
+				case crypto.SHA256:
+					digest = r.Digest.GetSha256()
+				case crypto.SHA384:
+					digest = r.Digest.GetSha384()
+				case crypto.SHA512:
+					digest = r.Digest.GetSha512()
+				}
+				if len(digest) != want.Size() {
+					return nil, fmt.Errorf("unexpected digest %v", r.Digest)
+				}
+				sig, err := ecdsa.SignASN1(rand.Reader, key, digest)
+				if err != nil {
+					return nil, err
+				}
+				return &kmspb.AsymmetricSignResponse{Signature: sig}, nil
+			},
+		}
+	}
+
+	message := []byte("message")
+	tests := []struct {
+		name       string
+		key        *ecdsa.PrivateKey
+		hash       crypto.Hash
+		wantDigest crypto.Hash
+	}{
+		{"P-256 SHA-256", p256Key, crypto.SHA256, crypto.SHA256},
+		{"P-256 SHA-384", p256Key, crypto.SHA384, crypto.SHA256},
+		{"P-256 SHA-512", p256Key, crypto.SHA512, crypto.SHA256},
+		{"P-384 SHA-384", p384Key, crypto.SHA384, crypto.SHA384},
+		{"P-384 SHA-512", p384Key, crypto.SHA512, crypto.SHA384},
+		{"P-521 SHA-512", p521Key, crypto.SHA512, crypto.SHA512},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Signer{
+				client:     newClient(tt.key, tt.wantDigest),
+				signingKey: keyName,
+				publicKey:  tt.key.Public(),
+			}
+			h := tt.hash.New()
+			h.Write(message)
+			digest := h.Sum(nil)
+
+			sig, err := s.Sign(rand.Reader, digest, tt.hash)
+			require.NoError(t, err)
+			assert.True(t, ecdsa.VerifyASN1(&tt.key.PublicKey, digest, sig))
+		})
+	}
+}
+
+func Test_signer_Sign_truncatedECDSA_invalidDigestLength(t *testing.T) {
+	keyName := "projects/p/locations/l/keyRings/k/cryptoKeys/c/cryptoKeyVersions/1"
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name   string
+		key    *ecdsa.PrivateKey
+		hash   crypto.Hash
+		digest []byte
+	}{
+		{"P-256 SHA-512 short", p256Key, crypto.SHA512, make([]byte, 40)},
+		{"P-256 SHA-512 long", p256Key, crypto.SHA512, make([]byte, 80)},
+		{"P-256 SHA-384 short", p256Key, crypto.SHA384, make([]byte, 32)},
+		{"P-384 SHA-512 short", p384Key, crypto.SHA512, make([]byte, 48)},
+		{"P-384 SHA-384 short", p384Key, crypto.SHA384, make([]byte, 32)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Signer{
+				client: &MockClient{
+					asymmetricSign: func(context.Context, *kmspb.AsymmetricSignRequest, ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error) {
+						t.Fatal("AsymmetricSign should not be called")
+						return nil, nil
+					},
+				},
+				signingKey: keyName,
+				publicKey:  tt.key.Public(),
+			}
+			sig, err := s.Sign(rand.Reader, tt.digest, tt.hash)
+			assert.ErrorContains(t, err, "invalid digest length")
+			assert.Nil(t, sig)
+		})
+	}
+}
+
+func Test_signer_Sign_notTruncated(t *testing.T) {
+	keyName := "projects/p/locations/l/keyRings/k/cryptoKeys/c/cryptoKeyVersions/1"
+	client := &MockClient{
+		asymmetricSign: func(_ context.Context, r *kmspb.AsymmetricSignRequest, _ ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error) {
+			var b []byte
+			switch {
+			case r.Digest.GetSha256() != nil:
+				b = append([]byte("sha256:"), r.Digest.GetSha256()...)
+			case r.Digest.GetSha384() != nil:
+				b = append([]byte("sha384:"), r.Digest.GetSha384()...)
+			case r.Digest.GetSha512() != nil:
+				b = append([]byte("sha512:"), r.Digest.GetSha512()...)
+			default:
+				b = append([]byte("data:"), r.Data...)
+			}
+			return &kmspb.AsymmetricSignResponse{Signature: b}, nil
+		},
+	}
+
+	rsaKey := &rsa.PublicKey{}
+	p521 := &ecdsa.PublicKey{Curve: elliptic.P521()}
+	sha384Digest := bytes.Repeat([]byte{2}, 48)
+	sha512Digest := bytes.Repeat([]byte{3}, 64)
+
+	tests := []struct {
+		name      string
+		publicKey crypto.PublicKey
+		digest    []byte
+		opts      crypto.SignerOpts
+		want      []byte
+	}{
+		{"rsa sha384", rsaKey, sha384Digest, crypto.SHA384, append([]byte("sha384:"), sha384Digest...)},
+		{"rsa sha512", rsaKey, sha512Digest, crypto.SHA512, append([]byte("sha512:"), sha512Digest...)},
+		{"rsa-pss sha512", rsaKey, sha512Digest, &rsa.PSSOptions{Hash: crypto.SHA512}, append([]byte("sha512:"), sha512Digest...)},
+		{"ed25519", ed25519.PublicKey{}, []byte("message"), crypto.Hash(0), []byte("data:message")},
+		{"P-521 sha512", p521, sha512Digest, crypto.SHA512, append([]byte("sha512:"), sha512Digest...)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Signer{
+				client:     client,
+				signingKey: keyName,
+				publicKey:  tt.publicKey,
+			}
+			got, err := s.Sign(rand.Reader, tt.digest, tt.opts)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

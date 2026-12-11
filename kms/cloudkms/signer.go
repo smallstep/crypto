@@ -57,8 +57,19 @@ func (s *Signer) Public() crypto.PublicKey {
 }
 
 // Sign signs digest with the private key stored in Google's Cloud KMS.
+//
+// For ECDSA P-256 and P-384 keys, a SHA-384 or SHA-512 digest longer than the
+// hash of the key algorithm can also be signed, even though Cloud KMS only
+// accepts that hash, e.g. SHA-384 for EC_SIGN_P384_SHA384. The resulting signature is a valid
+// ECDSA signature with the longer hash. To use one in a certificate, set the
+// signature algorithm explicitly, e.g. x509.ECDSAWithSHA512, because
+// SignatureAlgorithm always returns the one of the key algorithm.
 func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	digest, opts, err := cryptoutil.SignerOpts(s.Public(), digest, opts)
+	if err != nil {
+		return nil, errors.Wrap(err, "cloudKMS Sign failed")
+	}
+	digest, opts, err = cryptoutil.TruncateECDSADigest(s.Public(), digest, opts)
 	if err != nil {
 		return nil, errors.Wrap(err, "cloudKMS Sign failed")
 	}
@@ -102,6 +113,10 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 // SignatureAlgorithm returns the algorithm that must be specified in a
 // certificate to sign. This is specially important to distinguish RSA and
 // RSAPSS schemas.
+//
+// For ECDSA keys, it returns the algorithm of the key, e.g.
+// x509.ECDSAWithSHA384 for a P-384 key, although Sign also supports signing
+// with longer hashes. See Sign for details.
 func (s *Signer) SignatureAlgorithm() x509.SignatureAlgorithm {
 	return s.algorithm
 }
