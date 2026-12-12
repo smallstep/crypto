@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -172,6 +173,70 @@ func TestDecryptPKCS8PrivateKey(t *testing.T) {
 				t.Errorf("x509.ParsePKCS8PrivateKey() error = %v", err)
 			}
 		})
+	}
+}
+
+func TestDecryptPKCS8PrivateKey_malformed(t *testing.T) {
+	t.Parallel()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	data, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+
+	password := []byte("mypassword")
+	tests := []struct {
+		name    string
+		mutate  func(pki *encryptedPrivateKeyInfo, blockSize int)
+		wantErr string
+	}{
+		{"empty iv", func(pki *encryptedPrivateKeyInfo, _ int) {
+			pki.Algo.Parameters.EncryptionScheme.IV = nil
+		}, "invalid IV length"},
+		{"short iv", func(pki *encryptedPrivateKeyInfo, blockSize int) {
+			pki.Algo.Parameters.EncryptionScheme.IV = make([]byte, blockSize-1)
+		}, "invalid IV length"},
+		{"long iv", func(pki *encryptedPrivateKeyInfo, blockSize int) {
+			pki.Algo.Parameters.EncryptionScheme.IV = make([]byte, blockSize+1)
+		}, "invalid IV length"},
+		{"empty data", func(pki *encryptedPrivateKeyInfo, _ int) {
+			pki.PrivateKey = nil
+		}, "invalid padding"},
+		{"one byte of data", func(pki *encryptedPrivateKeyInfo, _ int) {
+			pki.PrivateKey = pki.PrivateKey[:1]
+		}, "invalid padding"},
+		{"data is not a multiple of the block size", func(pki *encryptedPrivateKeyInfo, _ int) {
+			pki.PrivateKey = pki.PrivateKey[:len(pki.PrivateKey)-1]
+		}, "invalid padding"},
+	}
+
+	for _, alg := range rfc1423Algos {
+		block, err := EncryptPKCS8PrivateKey(rand.Reader, data, password, alg.cipher)
+		require.NoError(t, err)
+
+		for _, tt := range tests {
+			t.Run(alg.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				var pki encryptedPrivateKeyInfo
+				_, err := asn1.Unmarshal(block.Bytes, &pki)
+				require.NoError(t, err)
+				tt.mutate(&pki, alg.blockSize)
+				der, err := asn1.Marshal(pki)
+				require.NoError(t, err)
+
+				// DecryptPKCS8PrivateKey must return an error, not panic.
+				require.NotPanics(t, func() {
+					_, err = DecryptPKCS8PrivateKey(der, password)
+				})
+				assert.ErrorContains(t, err, tt.wantErr)
+
+				// Same input through the PEM parser.
+				pemData := pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: der})
+				require.NotPanics(t, func() {
+					_, err = Parse(pemData, WithPassword(password))
+				})
+				assert.ErrorContains(t, err, tt.wantErr)
+			})
+		}
 	}
 }
 
