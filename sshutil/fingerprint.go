@@ -186,6 +186,8 @@ func publicKeyTypeAndSize(key ssh.PublicKey) (string, int, error) {
 			return "", 0, errors.New("unsupported key: not a DSA public key")
 		}
 		size = k.Parameters.P.BitLen()
+	case ssh.KeyAlgoMLDSA44Ed25519:
+		typ, size = "ML-DSA-44-ED25519", 1344
 	default:
 		return "", 0, errors.Errorf("public key %s is not supported", key.Type())
 	}
