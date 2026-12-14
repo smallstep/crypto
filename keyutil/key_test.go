@@ -825,3 +825,47 @@ func TestEqual(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerateKey_MLDSAComposite verifies the hybrid ML-DSA and Ed25519 key
+// used by SSH. It requires mldsa.Supported to generate the key.
+func TestGenerateKey_MLDSAComposite(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("ML-DSA is not available in this build")
+	}
+	key, err := GenerateKey("ML-DSA-44-ED25519", "", 0)
+	require.NoError(t, err)
+
+	signer, ok := key.(crypto.Signer)
+	require.True(t, ok, "GenerateKey should return a crypto.Signer")
+
+	composite, ok := key.(*ssh.CompositePrivateKey)
+	require.True(t, ok, "GenerateKey should return *ssh.CompositePrivateKey")
+	assert.Equal(t, ssh.KeyAlgoMLDSA44Ed25519, composite.Algorithm())
+
+	_, ok = signer.Public().(*ssh.CompositePublicKey)
+	require.True(t, ok, "Public should return *ssh.CompositePublicKey")
+	sshPub, err := ssh.NewPublicKey(signer.Public())
+	require.NoError(t, err)
+	assert.Equal(t, ssh.KeyAlgoMLDSA44Ed25519, sshPub.Type())
+}
+
+// TestGenerateSigner_MLDSAComposite verifies GenerateSigner accepts the hybrid
+// key type and produces a signer that can sign and verify through SSH.
+func TestGenerateSigner_MLDSAComposite(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("ML-DSA is not available in this build")
+	}
+	signer, err := GenerateSigner("ML-DSA-44-ED25519", "", 0)
+	require.NoError(t, err)
+
+	composite, ok := signer.(*ssh.CompositePrivateKey)
+	require.True(t, ok, "GenerateSigner should return *ssh.CompositePrivateKey")
+
+	sshSigner, err := ssh.NewSignerFromKey(composite)
+	require.NoError(t, err)
+
+	msg := []byte("hello ssh")
+	sig, err := sshSigner.Sign(rand.Reader, msg)
+	require.NoError(t, err)
+	require.NoError(t, sshSigner.PublicKey().Verify(msg, sig))
+}

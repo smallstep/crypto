@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"go.step.sm/crypto/internal/emoji"
+	"go.step.sm/crypto/keyutil"
 	"go.step.sm/crypto/mldsa"
 )
 
@@ -304,4 +306,72 @@ func Test_publicKeyTypeAndSize_errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mldsaSSHPublicKey builds an ssh.PublicKey for an ML-DSA key type. It requires
+// mldsa.Supported, because golang.org/x/crypto/ssh returns a stub otherwise.
+func mldsaSSHPublicKey(t *testing.T, kty string) ssh.PublicKey {
+	t.Helper()
+	pub, _, err := keyutil.GenerateKeyPair(kty, "", 0)
+	require.NoError(t, err)
+	sshPub, err := ssh.NewPublicKey(pub)
+	require.NoError(t, err)
+	return sshPub
+}
+
+// TestFingerprint_MLDSA checks that an ML-DSA public key produces a fingerprint
+// and is reported with the expected type. It exercises publicKeyTypeAndSize.
+func TestFingerprint_MLDSA(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("ML-DSA is not available in this build")
+	}
+	tests := []struct {
+		kty      string
+		wantType string
+	}{
+		{"ML-DSA-44", "ML-DSA-44"},
+		{"ML-DSA-65", "ML-DSA-65"},
+		{"ML-DSA-87", "ML-DSA-87"},
+		{"ML-DSA-44-ED25519", "ML-DSA-44-ED25519"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kty, func(t *testing.T) {
+			sshPub := mldsaSSHPublicKey(t, tt.kty)
+
+			assert.Contains(t, Fingerprint(sshPub), "SHA256:")
+
+			line := marshal(t, sshPub, "comment")
+			fp, err := FormatFingerprint(line, Base64Fingerprint)
+			require.NoError(t, err)
+			assert.Contains(t, fp, fmt.Sprintf("(%s)", tt.wantType))
+		})
+	}
+}
+
+// TestFingerprintCertificate_MLDSA checks that a certificate using the hybrid
+// ML-DSA and Ed25519 key is fingerprinted with the -CERT type.
+func TestFingerprintCertificate_MLDSA(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("ML-DSA is not available in this build")
+	}
+	caKey, caSigner := mustGenerateKey(t)
+
+	cert, err := CreateCertificate(&ssh.Certificate{
+		Nonce:           []byte("0123456789"),
+		Key:             mldsaSSHPublicKey(t, "ML-DSA-44-ED25519"),
+		Serial:          123,
+		CertType:        ssh.UserCert,
+		KeyId:           "jane.doe@example.com",
+		ValidPrincipals: []string{"jane"},
+		ValidAfter:      1111,
+		ValidBefore:     2222,
+		Permissions:     ssh.Permissions{},
+	}, caSigner)
+	require.NoError(t, err)
+	require.Equal(t, caKey.Type(), cert.SignatureKey.Type())
+
+	line := marshal(t, cert, "comment")
+	fp, err := FormatCertificateFingerprint(line, Base64Fingerprint)
+	require.NoError(t, err)
+	assert.Contains(t, fp, "(ML-DSA-44-ED25519-CERT)")
 }
