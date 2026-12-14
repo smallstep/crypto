@@ -71,3 +71,42 @@ func SignerOpts(key crypto.PublicKey, digest []byte, opts crypto.SignerOpts) ([]
 		return digest, crypto.Hash(0), nil
 	}
 }
+
+// TruncateECDSADigest maps a digest produced by a hash function that is longer
+// than the native hash of an ECDSA P-256 or P-384 key to the native one.
+//
+// Some signers, such as Cloud KMS, require the digest type to match the key
+// algorithm, e.g. SHA-384 for a P-384 key, but ECDSA only uses the leftmost
+// bits of the digest up to the bit length of the curve order. So signing the
+// truncated digest as the native hash results in a valid signature using the
+// longer hash, e.g. an ECDSA P-384 with SHA-512 signature. It returns an error
+// if the length of the digest does not match the size of the SHA-384 or
+// SHA-512 hash. Other keys, curves, and hashes are returned unchanged.
+func TruncateECDSADigest(key crypto.PublicKey, digest []byte, opts crypto.SignerOpts) ([]byte, crypto.SignerOpts, error) {
+	k, ok := key.(*ecdsa.PublicKey)
+	if !ok {
+		return digest, opts, nil
+	}
+
+	var native crypto.Hash
+	switch k.Curve {
+	case elliptic.P256():
+		native = crypto.SHA256
+	case elliptic.P384():
+		native = crypto.SHA384
+	default:
+		return digest, opts, nil
+	}
+
+	switch h := opts.HashFunc(); h {
+	case crypto.SHA384, crypto.SHA512:
+		if len(digest) != h.Size() {
+			return nil, nil, fmt.Errorf("invalid digest length %d for %v, expected %d", len(digest), h, h.Size())
+		}
+		if h.Size() > native.Size() {
+			return digest[:native.Size()], native, nil
+		}
+	}
+
+	return digest, opts, nil
+}
