@@ -14,7 +14,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.26
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.2
 	github.com/eclipse-keypont/crypto11/v2 v2.0.0
-	github.com/eclipse-keypont/pkcs11-go v1.4.0
+	github.com/eclipse-keypont/pkcs11-go v1.6.2
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-piv/piv-go/v2 v2.6.0
 	github.com/google/go-tpm v0.9.8
