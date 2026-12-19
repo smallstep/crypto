@@ -24,10 +24,12 @@ const Scheme = string(apiv1.ScalewayKMS)
 
 // signatureAlgorithmMapping maps apiv1.SignatureAlgorithm (and optional RSA Bits)
 // to the Scaleway KeyAlgorithmAsymmetricSigning constant.
-// Scaleway only supports SHA-256 for all algorithms, P-256 and P-384 for EC.
+// RSA is SHA-256 only; EC is SHA-256 for P-256 and SHA-384 for P-384.
 // Unsupported: SHA384WithRSA, SHA512WithRSA, SHA384WithRSAPSS, SHA512WithRSAPSS,
 // ECDSAWithSHA512, and PureEd25519.
-var signatureAlgorithmMapping = map[apiv1.SignatureAlgorithm]interface{}{
+// ML-DSA-44/65/87 are added by patchSignatureAlgorithmMapping on Go 1.27+,
+// where crypto/mldsa (needed to parse the returned public key) is available.
+var signatureAlgorithmMapping = patchSignatureAlgorithmMapping(map[apiv1.SignatureAlgorithm]any{
 	apiv1.ECDSAWithSHA256: km.KeyAlgorithmAsymmetricSigningEcP256Sha256,
 	apiv1.ECDSAWithSHA384: km.KeyAlgorithmAsymmetricSigningEcP384Sha384,
 	apiv1.SHA256WithRSA: map[int]km.KeyAlgorithmAsymmetricSigning{
@@ -42,7 +44,7 @@ var signatureAlgorithmMapping = map[apiv1.SignatureAlgorithm]interface{}{
 		3072: km.KeyAlgorithmAsymmetricSigningRsaPss3072Sha256,
 		4096: km.KeyAlgorithmAsymmetricSigningRsaPss4096Sha256,
 	},
-}
+})
 
 // protectionLevelMapping maps apiv1.ProtectionLevel to the Scaleway key
 // protection level. An unspecified level lets Scaleway apply its default.
@@ -341,9 +343,16 @@ func (k *ScalewayKMS) DeleteKey(req *apiv1.DeleteKeyRequest) error {
 }
 
 // parsePublicKeyPEM decodes a PEM-encoded public key returned by Scaleway.
-// Scaleway uses non-standard PEM headers for public keys:
-//   - "EC PUBLIC KEY"  → bytes are PKIX SubjectPublicKeyInfo; rewrite header.
-//   - "RSA PUBLIC KEY" → bytes are PKCS#1 RSAPublicKey; parse directly.
+//
+// pemutil.ParseKey cannot be used directly because Scaleway uses non-standard
+// PEM headers for EC and RSA public keys (verified against the live API):
+//   - "EC PUBLIC KEY"  → the bytes are a PKIX SubjectPublicKeyInfo, so the
+//     header is rewritten to "PUBLIC KEY".
+//   - "RSA PUBLIC KEY" → the bytes are a PKCS#1 RSAPublicKey (this is the
+//     standard PKCS#1 header, but pemutil only supports PKIX public keys).
+//
+// ML-DSA public keys use the standard "PUBLIC KEY" header and are parsed with
+// pemutil.ParseKey, as is any other header.
 func parsePublicKeyPEM(pemBytes []byte) (crypto.PublicKey, error) {
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {

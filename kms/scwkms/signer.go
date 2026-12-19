@@ -17,13 +17,15 @@ import (
 	cryptobyteasn1 "golang.org/x/crypto/cryptobyte/asn1"
 
 	"go.step.sm/crypto/internal/utils/cryptoutil"
+	"go.step.sm/crypto/mldsa"
 )
 
 // scwKeyAlgorithmMapping maps a Scaleway asymmetric signing algorithm to the
 // corresponding x509.SignatureAlgorithm. This reverse mapping is used by the
 // Signer to expose the correct SignatureAlgorithm() value — critical for
 // distinguishing RSA-PKCS1 from RSA-PSS when signing certificates.
-var scwKeyAlgorithmMapping = map[km.KeyAlgorithmAsymmetricSigning]x509.SignatureAlgorithm{
+// ML-DSA-44/65/87 are added by patchScwKeyAlgorithmMapping on Go 1.27+.
+var scwKeyAlgorithmMapping = patchScwKeyAlgorithmMapping(map[km.KeyAlgorithmAsymmetricSigning]x509.SignatureAlgorithm{
 	km.KeyAlgorithmAsymmetricSigningEcP256Sha256:        x509.ECDSAWithSHA256,
 	km.KeyAlgorithmAsymmetricSigningEcP384Sha384:        x509.ECDSAWithSHA384,
 	km.KeyAlgorithmAsymmetricSigningRsaPkcs1_2048Sha256: x509.SHA256WithRSA,
@@ -32,7 +34,7 @@ var scwKeyAlgorithmMapping = map[km.KeyAlgorithmAsymmetricSigning]x509.Signature
 	km.KeyAlgorithmAsymmetricSigningRsaPss2048Sha256:    x509.SHA256WithRSAPSS,
 	km.KeyAlgorithmAsymmetricSigningRsaPss3072Sha256:    x509.SHA256WithRSAPSS,
 	km.KeyAlgorithmAsymmetricSigningRsaPss4096Sha256:    x509.SHA256WithRSAPSS,
-}
+})
 
 // Signer implements a crypto.Signer using Scaleway Key Manager.
 type Signer struct {
@@ -115,22 +117,43 @@ func (s *Signer) Public() crypto.PublicKey {
 // format because some KMS providers return raw IEEE P-1363 (r‖s) encoding.
 // Go's x509 verifiers require DER.
 //
+// ML-DSA does not pre-hash: the standard library's x509/crypto.SignMessage
+// path calls Sign with the full message and opts.HashFunc() == 0. The FIPS 204
+// external µ (a 64-byte SHAKE256-based message representative) is computed
+// locally with mldsa.MessageHash and sent in the external_mu field of the
+// Scaleway Sign API, so messages of any size can be signed. This produces
+// standard ML-DSA signatures, verifiable with mldsa.Verify(pub, message, sig,
+// opts) and by any X.509 verifier.
+//
+// The digest field must not be used for ML-DSA keys: Scaleway treats it as a
+// message and hashes it again, producing signatures that do not verify against
+// the original message.
+//
 // TODO: Remove the raw→DER normalisation once Scaleway's wire format is
 // confirmed via a live integration test.
 func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	digest, opts, err := cryptoutil.SignerOpts(s.publicKey, digest, opts)
-	if err != nil {
-		return nil, fmt.Errorf("scwkms Sign: %w", err)
+	var req *km.SignRequest
+	if pub, ok := s.publicKey.(*mldsa.PublicKey); ok {
+		mu, err := mldsaExternalMu(pub, digest, opts)
+		if err != nil {
+			return nil, err
+		}
+		req = &km.SignRequest{ExternalMu: &mu}
+	} else {
+		var err error
+		digest, opts, err = cryptoutil.SignerOpts(s.publicKey, digest, opts)
+		if err != nil {
+			return nil, fmt.Errorf("scwkms Sign: %w", err)
+		}
+		if err := s.validateSignerOpts(digest, opts); err != nil {
+			return nil, err
+		}
+		req = &km.SignRequest{Digest: &digest}
 	}
-	if err := s.validateSignerOpts(digest, opts); err != nil {
-		return nil, err
-	}
+	req.Region = s.region
+	req.KeyID = s.keyID
 
-	response, err := s.client.Sign(&km.SignRequest{
-		Region: s.region,
-		KeyID:  s.keyID,
-		Digest: &digest,
-	})
+	response, err := s.client.Sign(req)
 	if err != nil {
 		return nil, fmt.Errorf("scwkms Sign failed: %w", err)
 	}
@@ -146,6 +169,24 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 	}
 
 	return sig, nil
+}
+
+// mldsaExternalMu returns the FIPS 204 external µ for the given message. opts
+// may be nil, crypto.Hash(0), or an *mldsa.Options to set a context; pre-hashed
+// (HashML-DSA) messages are not supported.
+func mldsaExternalMu(pub *mldsa.PublicKey, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	var mldsaOpts *mldsa.Options
+	if opts != nil {
+		if h := opts.HashFunc(); h != crypto.Hash(0) {
+			return nil, fmt.Errorf("scwkms Sign: unsupported hash function %v for an ML-DSA key", h)
+		}
+		mldsaOpts, _ = opts.(*mldsa.Options) // nil is handled by MessageHash
+	}
+	mu, err := mldsa.MessageHash(pub, message, mldsaOpts)
+	if err != nil {
+		return nil, fmt.Errorf("scwkms Sign: %w", err)
+	}
+	return mu[:], nil
 }
 
 // validateSignerOpts checks that the hash function and padding scheme in opts,
