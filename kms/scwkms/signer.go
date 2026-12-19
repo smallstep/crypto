@@ -5,6 +5,7 @@ package scwkms
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"github.com/scaleway/scaleway-sdk-go/scw"
 	"golang.org/x/crypto/cryptobyte"
 	cryptobyteasn1 "golang.org/x/crypto/cryptobyte/asn1"
+
+	"go.step.sm/crypto/internal/utils/cryptoutil"
 )
 
 // scwKeyAlgorithmMapping maps a Scaleway asymmetric signing algorithm to the
@@ -40,9 +43,10 @@ type Signer struct {
 	publicKey crypto.PublicKey
 }
 
-// NewSigner creates a new Signer for the given Scaleway signing key.
-func NewSigner(client KeyManagementClient, signingKey string) (*Signer, error) {
-	keyID, region := parseKeyName(signingKey, "")
+// NewSigner creates a new Signer for the given Scaleway signing key. If the
+// signing key does not specify a region, defaultRegion is used.
+func NewSigner(client KeyManagementClient, signingKey string, defaultRegion scw.Region) (*Signer, error) {
+	keyID, region := parseKeyName(signingKey, defaultRegion)
 
 	signer := &Signer{
 		client: client,
@@ -97,24 +101,25 @@ func (s *Signer) Public() crypto.PublicKey {
 
 // Sign signs the given digest using the Scaleway Key Manager signing API.
 //
-// Scaleway uses digest-only signing (the digest is sent directly). ECDSA
-// signatures returned by Scaleway are defensively normalised to ASN.1 DER
+// Scaleway uses digest-only signing (the digest is sent directly), and each key
+// is bound to a single hash function, so the hash in opts must match the one
+// of the key algorithm. RSA-PSS keys require *rsa.PSSOptions, and RSA-PKCS1
+// keys must not use them.
+//
+// ECDSA signatures returned by Scaleway are defensively normalised to ASN.1 DER
 // format because some KMS providers return raw IEEE P-1363 (r‖s) encoding.
 // Go's x509 verifiers require DER.
 //
 // TODO: Remove the raw→DER normalisation once Scaleway's wire format is
 // confirmed via a live integration test.
 func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	// Validate that the requested hash is compatible with the key algorithm.
-	switch opts.HashFunc() {
-	case crypto.SHA256, crypto.SHA384, crypto.SHA512:
-		// accepted
-	default:
-		return nil, fmt.Errorf("scwkms Sign: unsupported hash function %v", opts.HashFunc())
+	digest, opts, err := cryptoutil.SignerOpts(s.publicKey, digest, opts)
+	if err != nil {
+		return nil, fmt.Errorf("scwkms Sign: %w", err)
 	}
-
-	// The Scaleway SDK manages context internally via HTTP; no explicit timeout
-	// context is threaded through the Sign call here.
+	if err := s.validateSignerOpts(digest, opts); err != nil {
+		return nil, err
+	}
 
 	response, err := s.client.Sign(&km.SignRequest{
 		Region: s.region,
@@ -136,6 +141,39 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 	}
 
 	return sig, nil
+}
+
+// validateSignerOpts checks that the hash function and padding scheme in opts,
+// and the digest length, match the algorithm of the Scaleway key.
+func (s *Signer) validateSignerOpts(digest []byte, opts crypto.SignerOpts) error {
+	var (
+		wantHash crypto.Hash
+		wantPSS  bool
+	)
+	switch s.algorithm {
+	case x509.ECDSAWithSHA256, x509.SHA256WithRSA:
+		wantHash = crypto.SHA256
+	case x509.ECDSAWithSHA384:
+		wantHash = crypto.SHA384
+	case x509.SHA256WithRSAPSS:
+		wantHash, wantPSS = crypto.SHA256, true
+	default:
+		return fmt.Errorf("scwkms Sign: unsupported key algorithm %v", s.algorithm)
+	}
+
+	if h := opts.HashFunc(); h != wantHash {
+		return fmt.Errorf("scwkms Sign: unsupported hash function %v for key algorithm %v, expected %v", h, s.algorithm, wantHash)
+	}
+	if _, isPSS := opts.(*rsa.PSSOptions); isPSS != wantPSS {
+		if wantPSS {
+			return fmt.Errorf("scwkms Sign: key algorithm %v requires *rsa.PSSOptions", s.algorithm)
+		}
+		return fmt.Errorf("scwkms Sign: key algorithm %v does not support RSA-PSS", s.algorithm)
+	}
+	if len(digest) != wantHash.Size() {
+		return fmt.Errorf("scwkms Sign: invalid digest length %d, expected %d", len(digest), wantHash.Size())
+	}
+	return nil
 }
 
 // SignatureAlgorithm returns the signature algorithm of this signer.

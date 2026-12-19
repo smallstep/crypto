@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	km "github.com/scaleway/scaleway-sdk-go/api/key_manager/v1alpha1"
@@ -52,6 +53,46 @@ func TestNew(t *testing.T) {
 			assert.NotNil(t, k)
 		})
 	}
+}
+
+func TestNew_profile(t *testing.T) {
+	orig := newKeyManagerClientFunc
+	t.Cleanup(func() { newKeyManagerClientFunc = orig })
+	newKeyManagerClientFunc = func(client *scw.Client) KeyManagementClient {
+		return &MockClient{}
+	}
+
+	t.Run("fail/profile-without-config", func(t *testing.T) {
+		t.Setenv("SCW_CONFIG_PATH", filepath.Join(t.TempDir(), "missing.yaml"))
+		_, err := New(context.Background(), apiv1.Options{URI: "scwkms:?profile=foo"})
+		assert.ErrorContains(t, err, `error loading configuration for profile "foo"`)
+	})
+
+	t.Run("fail/unknown-profile", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("profiles:\n  bar:\n    default_region: fr-par\n"), 0o600))
+		t.Setenv("SCW_CONFIG_PATH", path)
+		_, err := New(context.Background(), apiv1.Options{URI: "scwkms:?profile=foo"})
+		assert.ErrorContains(t, err, `error loading profile "foo"`)
+	})
+
+	t.Run("ok/no-profile-without-config", func(t *testing.T) {
+		t.Setenv("SCW_CONFIG_PATH", filepath.Join(t.TempDir(), "missing.yaml"))
+		k, err := New(context.Background(), apiv1.Options{URI: "scwkms:?region=nl-ams"})
+		require.NoError(t, err)
+		assert.Equal(t, scw.RegionNlAms, k.region)
+	})
+
+	t.Run("ok/profile", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("profiles:\n  foo:\n    default_region: pl-waw\n"), 0o600))
+		t.Setenv("SCW_CONFIG_PATH", path)
+		t.Setenv("SCW_DEFAULT_REGION", "")
+		require.NoError(t, os.Unsetenv("SCW_DEFAULT_REGION"))
+		k, err := New(context.Background(), apiv1.Options{URI: "scwkms:?profile=foo"})
+		require.NoError(t, err)
+		assert.Equal(t, scw.RegionPlWaw, k.region)
+	})
 }
 
 func TestNewScalewayKMS(t *testing.T) {
@@ -156,7 +197,12 @@ func TestScalewayKMS_CreateSigner(t *testing.T) {
 		},
 	}
 
-	k := &ScalewayKMS{client: client, region: testRegion}
+	client.getKey = func(req *km.GetKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+		assert.Equal(t, scw.RegionNlAms, req.Region, "CreateSigner must use the default region")
+		return &km.Key{Usage: &km.KeyUsage{AsymmetricSigning: &signingAlgo}}, nil
+	}
+
+	k := &ScalewayKMS{client: client, region: scw.RegionNlAms}
 	signer, err := k.CreateSigner(&apiv1.CreateSignerRequest{SigningKey: testKeyID})
 	assert.NoError(t, err)
 	assert.NotNil(t, signer)
@@ -234,8 +280,76 @@ func TestScalewayKMS_CreateKey(t *testing.T) {
 			},
 		},
 		{
+			name: "ok/uri-name-region",
+			req:  &apiv1.CreateKeyRequest{Name: "scwkms:name=my-key;region=nl-ams"},
+			client: &MockClient{
+				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.Equal(t, "my-key", *req.Name)
+					assert.Equal(t, scw.RegionNlAms, req.Region)
+					assert.True(t, req.Unprotected)
+					return &km.Key{ID: testKeyID, Region: req.Region}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					assert.Equal(t, scw.RegionNlAms, req.Region)
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+		},
+		{
+			name: "ok/uri-opaque-default-region",
+			req:  &apiv1.CreateKeyRequest{Name: "scwkms:my-key"},
+			client: &MockClient{
+				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.Equal(t, "my-key", *req.Name)
+					assert.Equal(t, testRegion, req.Region)
+					return &km.Key{ID: testKeyID, Region: req.Region}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+		},
+		{
+			name: "ok/protected",
+			req:  &apiv1.CreateKeyRequest{Name: "scwkms:name=my-key;unprotected=false"},
+			client: &MockClient{
+				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.False(t, req.Unprotected)
+					return &km.Key{ID: testKeyID, Region: req.Region}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+		},
+		{
+			name: "ok/unprotected-true",
+			req:  &apiv1.CreateKeyRequest{Name: "scwkms:name=my-key;unprotected=true"},
+			client: &MockClient{
+				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.True(t, req.Unprotected)
+					return &km.Key{ID: testKeyID, Region: req.Region}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+		},
+		{
 			name:    "fail/empty-name",
 			req:     &apiv1.CreateKeyRequest{},
+			client:  &MockClient{},
+			wantErr: true,
+		},
+		{
+			name:    "fail/empty-uri-name",
+			req:     &apiv1.CreateKeyRequest{Name: "scwkms:region=nl-ams"},
+			client:  &MockClient{},
+			wantErr: true,
+		},
+		{
+			name:    "fail/invalid-unprotected",
+			req:     &apiv1.CreateKeyRequest{Name: "scwkms:name=my-key;unprotected=maybe"},
 			client:  &MockClient{},
 			wantErr: true,
 		},

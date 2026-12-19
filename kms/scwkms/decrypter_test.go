@@ -40,6 +40,26 @@ func TestScalewayKMS_CreateDecrypter(t *testing.T) {
 			req: &apiv1.CreateDecrypterRequest{DecryptionKey: testKeyID},
 		},
 		{
+			name: "ok/default-region",
+			client: &MockClient{
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					assert.Equal(t, testRegion, req.Region)
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+			req: &apiv1.CreateDecrypterRequest{DecryptionKey: testKeyID},
+		},
+		{
+			name: "ok/uri-region",
+			client: &MockClient{
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					assert.Equal(t, scw.RegionNlAms, req.Region)
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+			req: &apiv1.CreateDecrypterRequest{DecryptionKey: keyIDToURI(testKeyID, scw.RegionNlAms)},
+		},
+		{
 			name:    "fail/empty-key",
 			client:  &MockClient{},
 			req:     &apiv1.CreateDecrypterRequest{},
@@ -116,7 +136,7 @@ func TestNewDecrypter(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			d, err := NewDecrypter(tt.client, tt.key)
+			d, err := NewDecrypter(tt.client, tt.key, testRegion)
 			if tt.wantErr {
 				assert.Error(t, err)
 				return
@@ -183,9 +203,24 @@ func TestDecrypter_Decrypt(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "ok/sha256-mgf1-sha256",
+			client: &MockClient{
+				decrypt: func(req *km.DecryptRequest, _ ...scw.RequestOption) (*km.DecryptResponse, error) {
+					return &km.DecryptResponse{Plaintext: plaintext}, nil
+				},
+			},
+			opts: &rsa.OAEPOptions{Hash: crypto.SHA256, MGFHash: crypto.SHA256},
+		},
+		{
+			name:    "fail/unsupported-mgf-hash",
+			client:  &MockClient{},
+			opts:    &rsa.OAEPOptions{Hash: crypto.SHA256, MGFHash: crypto.SHA1},
+			wantErr: true,
+		},
+		{
 			name:    "fail/pkcs1v15",
 			client:  &MockClient{},
-			opts:    &rsa.PKCS1v15DecryptOptions{},
+			opts:    &rsa.PKCS1v15DecryptOptions{}, //nolint:staticcheck // test with deprecated type
 			wantErr: true,
 		},
 		{

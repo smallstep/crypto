@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"os"
@@ -27,11 +28,12 @@ func TestNewSigner(t *testing.T) {
 	signingAlgo := km.KeyAlgorithmAsymmetricSigningEcP256Sha256
 
 	tests := []struct {
-		name       string
-		client     *MockClient
-		signingKey string
-		wantErr    bool
-		wantAlg    x509.SignatureAlgorithm
+		name          string
+		client        *MockClient
+		signingKey    string
+		defaultRegion scw.Region
+		wantErr       bool
+		wantAlg       x509.SignatureAlgorithm
 	}{
 		{
 			name: "ok/bare-id",
@@ -47,6 +49,38 @@ func TestNewSigner(t *testing.T) {
 			},
 			signingKey: testKeyID,
 			wantAlg:    x509.ECDSAWithSHA256,
+		},
+		{
+			name: "ok/bare-id-default-region",
+			client: &MockClient{
+				getKey: func(req *km.GetKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.Equal(t, scw.RegionNlAms, req.Region)
+					return &km.Key{Usage: &km.KeyUsage{AsymmetricSigning: &signingAlgo}}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					assert.Equal(t, scw.RegionNlAms, req.Region)
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+			signingKey:    testKeyID,
+			defaultRegion: scw.RegionNlAms,
+			wantAlg:       x509.ECDSAWithSHA256,
+		},
+		{
+			name: "ok/uri-region-overrides-default",
+			client: &MockClient{
+				getKey: func(req *km.GetKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.Equal(t, testRegion, req.Region)
+					return &km.Key{Usage: &km.KeyUsage{AsymmetricSigning: &signingAlgo}}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					assert.Equal(t, testRegion, req.Region)
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+			signingKey:    testKeyURI(testKeyID),
+			defaultRegion: scw.RegionNlAms,
+			wantAlg:       x509.ECDSAWithSHA256,
 		},
 		{
 			name: "ok/uri",
@@ -102,7 +136,7 @@ func TestNewSigner(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			signer, err := NewSigner(tt.client, tt.signingKey)
+			signer, err := NewSigner(tt.client, tt.signingKey, tt.defaultRegion)
 			if tt.wantErr {
 				assert.Error(t, err)
 				return
@@ -143,7 +177,7 @@ func TestSigner_SignatureAlgorithm(t *testing.T) {
 					return &km.PublicKey{Pem: string(pemBytes)}, nil
 				},
 			}
-			signer, err := NewSigner(client, testKeyID)
+			signer, err := NewSigner(client, testKeyID, testRegion)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantAlg, signer.SignatureAlgorithm())
 		})
@@ -206,10 +240,52 @@ func TestSigner_Sign(t *testing.T) {
 			opts:   crypto.SHA256,
 		},
 		{
+			name: "ok/nil-opts",
+			client: &MockClient{
+				sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
+					assert.Equal(t, digest, req.Digest)
+					return &km.SignResponse{Signature: derSig}, nil
+				},
+			},
+			digest: digest,
+		},
+		{
+			name: "ok/nil-opts-short-digest-padded",
+			client: &MockClient{
+				sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
+					assert.Len(t, req.Digest, 32)
+					assert.Equal(t, digest[:20], req.Digest[12:])
+					return &km.SignResponse{Signature: derSig}, nil
+				},
+			},
+			digest: digest[:20],
+		},
+		{
 			name:    "fail/unsupported-hash",
 			client:  &MockClient{},
 			digest:  digest,
 			opts:    crypto.MD5,
+			wantErr: true,
+		},
+		{
+			name:    "fail/hash-mismatch",
+			client:  &MockClient{},
+			digest:  make([]byte, 48),
+			opts:    crypto.SHA384,
+			wantErr: true,
+		},
+		{
+			name:    "fail/pss-on-ecdsa",
+			client:  &MockClient{},
+			digest:  digest,
+			opts:    &rsa.PSSOptions{Hash: crypto.SHA256},
+			wantErr: true,
+		},
+		{
+			name:    "fail/digest-length",
+			client:  &MockClient{},
+			digest:  digest[:20],
+			opts:    crypto.SHA256,
 			wantErr: true,
 		},
 		{
@@ -240,6 +316,62 @@ func TestSigner_Sign(t *testing.T) {
 				return
 			}
 			assert.NoError(t, err)
+			assert.NotEmpty(t, got)
+		})
+	}
+}
+
+func TestSigner_Sign_algorithms(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	sha256Digest := make([]byte, 32)
+	sha384Digest := make([]byte, 48)
+	pssSHA256 := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+
+	tests := []struct {
+		name      string
+		publicKey crypto.PublicKey
+		algorithm x509.SignatureAlgorithm
+		digest    []byte
+		opts      crypto.SignerOpts
+		wantErr   bool
+	}{
+		{"ok/ecdsa-p384", &p384Key.PublicKey, x509.ECDSAWithSHA384, sha384Digest, crypto.SHA384, false},
+		{"ok/ecdsa-p384-nil-opts", &p384Key.PublicKey, x509.ECDSAWithSHA384, sha384Digest, nil, false},
+		{"ok/rsa-pkcs1", &rsaKey.PublicKey, x509.SHA256WithRSA, sha256Digest, crypto.SHA256, false},
+		{"ok/rsa-pss", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha256Digest, pssSHA256, false},
+		{"fail/ecdsa-p384-sha256", &p384Key.PublicKey, x509.ECDSAWithSHA384, sha256Digest, crypto.SHA256, true},
+		{"fail/rsa-nil-opts", &rsaKey.PublicKey, x509.SHA256WithRSA, sha256Digest, nil, true},
+		{"fail/rsa-pkcs1-sha384", &rsaKey.PublicKey, x509.SHA256WithRSA, sha384Digest, crypto.SHA384, true},
+		{"fail/rsa-pkcs1-with-pss-opts", &rsaKey.PublicKey, x509.SHA256WithRSA, sha256Digest, pssSHA256, true},
+		{"fail/rsa-pss-without-pss-opts", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha256Digest, crypto.SHA256, true},
+		{"fail/rsa-pss-sha384", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha384Digest, &rsa.PSSOptions{Hash: crypto.SHA384}, true},
+		{"fail/unknown-algorithm", &rsaKey.PublicKey, x509.UnknownSignatureAlgorithm, sha256Digest, crypto.SHA256, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Signer{
+				client: &MockClient{
+					sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
+						assert.Equal(t, tt.digest, req.Digest)
+						return &km.SignResponse{Signature: []byte("signature")}, nil
+					},
+				},
+				keyID:     testKeyID,
+				region:    testRegion,
+				publicKey: tt.publicKey,
+				algorithm: tt.algorithm,
+			}
+			got, err := s.Sign(rand.Reader, tt.digest, tt.opts)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 			assert.NotEmpty(t, got)
 		})
 	}

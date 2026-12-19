@@ -23,7 +23,7 @@ func (k *ScalewayKMS) CreateDecrypter(req *apiv1.CreateDecrypterRequest) (crypto
 	if req.DecryptionKey == "" {
 		return nil, errors.New("scwkms CreateDecrypter: 'decryptionKey' cannot be empty")
 	}
-	return NewDecrypter(k.client, req.DecryptionKey)
+	return NewDecrypter(k.client, req.DecryptionKey, k.region)
 }
 
 // Decrypter implements crypto.Decrypter using Scaleway Key Manager.
@@ -35,8 +35,9 @@ type Decrypter struct {
 }
 
 // NewDecrypter creates a new crypto.Decrypter backed by the given Scaleway key.
-func NewDecrypter(client KeyManagementClient, decryptionKey string) (*Decrypter, error) {
-	keyID, region := parseKeyName(decryptionKey, "")
+// If the decryption key does not specify a region, defaultRegion is used.
+func NewDecrypter(client KeyManagementClient, decryptionKey string, defaultRegion scw.Region) (*Decrypter, error) {
+	keyID, region := parseKeyName(decryptionKey, defaultRegion)
 
 	decrypter := &Decrypter{
 		client: client,
@@ -69,7 +70,8 @@ func (d *Decrypter) Public() crypto.PublicKey {
 }
 
 // validateOAEPOptions validates the RSA OAEP options provided.
-// Scaleway only supports RSA-OAEP-SHA256; labels are not supported.
+// Scaleway only supports RSA-OAEP-SHA256 (with MGF1-SHA256); labels are not
+// supported.
 func validateOAEPOptions(o *rsa.OAEPOptions) error {
 	if o == nil {
 		return nil
@@ -79,10 +81,15 @@ func validateOAEPOptions(o *rsa.OAEPOptions) error {
 	}
 	switch o.Hash {
 	case crypto.Hash(0), crypto.SHA256:
-		return nil
 	default:
 		return fmt.Errorf("scwkms does not support hash algorithm %q with RSA-OAEP (only SHA-256 is supported)", o.Hash)
 	}
+	switch o.MGFHash {
+	case crypto.Hash(0), crypto.SHA256:
+	default:
+		return fmt.Errorf("scwkms does not support MGF1 hash algorithm %q with RSA-OAEP (only SHA-256 is supported)", o.MGFHash)
+	}
+	return nil
 }
 
 // Decrypt decrypts the given ciphertext using the Scaleway Key Manager
@@ -100,7 +107,7 @@ func (d *Decrypter) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.Decrypte
 		if err := validateOAEPOptions(o); err != nil {
 			return nil, err
 		}
-	case *rsa.PKCS1v15DecryptOptions:
+	case *rsa.PKCS1v15DecryptOptions: //nolint:staticcheck // reject deprecated PKCS#1 v1.5 options explicitly
 		return nil, errors.New("scwkms does not support PKCS#1 v1.5 decryption")
 	default:
 		return nil, errors.New("scwkms Decrypt: invalid options type")

@@ -8,6 +8,8 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"strconv"
+	"strings"
 
 	km "github.com/scaleway/scaleway-sdk-go/api/key_manager/v1alpha1"
 	"github.com/scaleway/scaleway-sdk-go/scw"
@@ -103,7 +105,12 @@ func New(_ context.Context, opts apiv1.Options) (*ScalewayKMS, error) {
 	var clientOpts []scw.ClientOption
 
 	// Load Scaleway configuration file (~/.config/scw/config.yaml).
+	// A missing or invalid file is only an error if a profile was explicitly
+	// requested.
 	cfg, cfgErr := scw.LoadConfig()
+	if cfgErr != nil && profileName != "" {
+		return nil, fmt.Errorf("scwkms: error loading configuration for profile %q: %w", profileName, cfgErr)
+	}
 	if cfgErr == nil && cfg != nil {
 		if profileName != "" {
 			profile, err := cfg.GetProfile(profileName)
@@ -182,11 +189,20 @@ func (k *ScalewayKMS) CreateSigner(req *apiv1.CreateSignerRequest) (crypto.Signe
 	if req.SigningKey == "" {
 		return nil, fmt.Errorf("scwkms CreateSigner: 'signingKey' cannot be empty")
 	}
-	return NewSigner(k.client, req.SigningKey)
+	return NewSigner(k.client, req.SigningKey, k.region)
 }
 
 // CreateKey creates a new asymmetric key in Scaleway Key Manager.
-// The key name in CreateKeyRequest is used as the Scaleway key name.
+//
+// The name in CreateKeyRequest is used as the Scaleway key name. It can be a
+// plain name, or a scwkms URI:
+//
+//	scwkms:name=<name>[;region=<region>][;unprotected=<bool>]
+//
+// If region is not set, the region configured in New is used. Keys are
+// created unprotected by default, so they can be deleted with DeleteKey; set
+// unprotected=false to create a protected key.
+//
 // The returned CreateKeyResponse.Name is a scwkms URI.
 func (k *ScalewayKMS) CreateKey(req *apiv1.CreateKeyRequest) (*apiv1.CreateKeyResponse, error) {
 	if req.Name == "" {
@@ -198,13 +214,16 @@ func (k *ScalewayKMS) CreateKey(req *apiv1.CreateKeyRequest) (*apiv1.CreateKeyRe
 		return nil, err
 	}
 
-	name, _ := parseKeyName(req.Name, k.region)
+	name, region, unprotected, err := parseCreateKeyName(req.Name, k.region)
+	if err != nil {
+		return nil, err
+	}
 	creq := &km.CreateKeyRequest{
-		Region:      k.region,
+		Region:      region,
 		ProjectID:   k.projectID,
 		Name:        &name,
 		Usage:       usage,
-		Unprotected: true, // allow DeleteKey; can be overridden by users after creation
+		Unprotected: unprotected,
 	}
 
 	key, err := k.client.CreateKey(creq)
@@ -331,6 +350,44 @@ func keyIDToURI(keyID string, region scw.Region) string {
 		"key-id": {keyID},
 		"region": {string(region)},
 	}).String()
+}
+
+// parseCreateKeyName parses the name given to CreateKey and returns the key
+// name, the region and whether the key must be created unprotected.
+// Accepted formats:
+//   - plain name: "my-key"
+//   - scwkms URI with params: "scwkms:name=my-key;region=nl-ams;unprotected=false"
+//   - scwkms opaque URI:      "scwkms:my-key"
+//
+// Keys are unprotected by default so they can be deleted with DeleteKey.
+func parseCreateKeyName(rawName string, defaultRegion scw.Region) (name string, region scw.Region, unprotected bool, err error) {
+	name, region, unprotected = rawName, defaultRegion, true
+
+	u, parseErr := uri.ParseWithScheme(Scheme, rawName)
+	if parseErr != nil {
+		return
+	}
+
+	switch {
+	case u.Has("name"):
+		name = u.Get("name")
+	case !strings.ContainsAny(u.Opaque, "=;"):
+		name = u.Opaque
+	default:
+		name = ""
+	}
+	if name == "" {
+		return "", "", false, fmt.Errorf("scwkms CreateKey: key name cannot be empty in %q", rawName)
+	}
+	if r := u.Get("region"); r != "" {
+		region = scw.Region(r)
+	}
+	if v := u.Get("unprotected"); v != "" {
+		if unprotected, err = strconv.ParseBool(v); err != nil {
+			return "", "", false, fmt.Errorf("scwkms CreateKey: invalid value %q for unprotected: %w", v, err)
+		}
+	}
+	return
 }
 
 // parseKeyName parses a key identifier and returns the key ID and region.
