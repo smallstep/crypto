@@ -231,6 +231,7 @@ func TestScalewayKMS_CreateKey(t *testing.T) {
 				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
 					assert.Equal(t, "my-key", *req.Name)
 					assert.True(t, req.Unprotected)
+					assert.Equal(t, km.KeyProtectionLevelUnknownProtectionLevel, req.ProtectionLevel)
 					return &km.Key{ID: testKeyID, Region: testRegion}, nil
 				},
 				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
@@ -338,6 +339,38 @@ func TestScalewayKMS_CreateKey(t *testing.T) {
 		{
 			name:    "fail/empty-name",
 			req:     &apiv1.CreateKeyRequest{},
+			client:  &MockClient{},
+			wantErr: true,
+		},
+		{
+			name: "ok/protection-level-software",
+			req:  &apiv1.CreateKeyRequest{Name: "my-key", ProtectionLevel: apiv1.Software},
+			client: &MockClient{
+				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.Equal(t, km.KeyProtectionLevelSoftware, req.ProtectionLevel)
+					return &km.Key{ID: testKeyID, Region: req.Region}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+		},
+		{
+			name: "ok/protection-level-hsm",
+			req:  &apiv1.CreateKeyRequest{Name: "my-key", ProtectionLevel: apiv1.HSM},
+			client: &MockClient{
+				createKey: func(req *km.CreateKeyRequest, _ ...scw.RequestOption) (*km.Key, error) {
+					assert.Equal(t, km.KeyProtectionLevelHsm, req.ProtectionLevel)
+					return &km.Key{ID: testKeyID, Region: req.Region}, nil
+				},
+				getPublicKey: func(req *km.GetPublicKeyRequest, _ ...scw.RequestOption) (*km.PublicKey, error) {
+					return &km.PublicKey{Pem: string(pemBytes)}, nil
+				},
+			},
+		},
+		{
+			name:    "fail/unsupported-protection-level",
+			req:     &apiv1.CreateKeyRequest{Name: "my-key", ProtectionLevel: apiv1.ProtectionLevel(100)},
 			client:  &MockClient{},
 			wantErr: true,
 		},

@@ -44,6 +44,14 @@ var signatureAlgorithmMapping = map[apiv1.SignatureAlgorithm]interface{}{
 	},
 }
 
+// protectionLevelMapping maps apiv1.ProtectionLevel to the Scaleway key
+// protection level. An unspecified level lets Scaleway apply its default.
+var protectionLevelMapping = map[apiv1.ProtectionLevel]km.KeyProtectionLevel{
+	apiv1.UnspecifiedProtectionLevel: km.KeyProtectionLevelUnknownProtectionLevel,
+	apiv1.Software:                   km.KeyProtectionLevelSoftware,
+	apiv1.HSM:                        km.KeyProtectionLevelHsm,
+}
+
 // KeyManagementClient defines the subset of the Scaleway Key Manager API used by
 // this package. The narrow interface enables unit testing with a mock.
 type KeyManagementClient interface {
@@ -199,7 +207,9 @@ func (k *ScalewayKMS) CreateSigner(req *apiv1.CreateSignerRequest) (crypto.Signe
 //
 //	scwkms:name=<name>[;region=<region>][;unprotected=<bool>]
 //
-// If region is not set, the region configured in New is used. Keys are
+// If region is not set, the region configured in New is used. The
+// ProtectionLevel in CreateKeyRequest selects a software or HSM key; if it is
+// not set, Scaleway's default is used. Keys are
 // created unprotected by default, so they can be deleted with DeleteKey; set
 // unprotected=false to create a protected key.
 //
@@ -214,16 +224,22 @@ func (k *ScalewayKMS) CreateKey(req *apiv1.CreateKeyRequest) (*apiv1.CreateKeyRe
 		return nil, err
 	}
 
+	protectionLevel, ok := protectionLevelMapping[req.ProtectionLevel]
+	if !ok {
+		return nil, fmt.Errorf("scwkms does not support protection level '%s'", req.ProtectionLevel)
+	}
+
 	name, region, unprotected, err := parseCreateKeyName(req.Name, k.region)
 	if err != nil {
 		return nil, err
 	}
 	creq := &km.CreateKeyRequest{
-		Region:      region,
-		ProjectID:   k.projectID,
-		Name:        &name,
-		Usage:       usage,
-		Unprotected: unprotected,
+		Region:          region,
+		ProjectID:       k.projectID,
+		Name:            &name,
+		Usage:           usage,
+		Unprotected:     unprotected,
+		ProtectionLevel: protectionLevel,
 	}
 
 	key, err := k.client.CreateKey(creq)

@@ -124,7 +124,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 	response, err := s.client.Sign(&km.SignRequest{
 		Region: s.region,
 		KeyID:  s.keyID,
-		Digest: digest,
+		Digest: &digest,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("scwkms Sign failed: %w", err)

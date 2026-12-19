@@ -218,7 +218,7 @@ func TestSigner_Sign(t *testing.T) {
 			name: "ok/sha256",
 			client: &MockClient{
 				sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
-					assert.Equal(t, digest, req.Digest)
+					assert.Equal(t, digest, *req.Digest)
 					return &km.SignResponse{Signature: derSig}, nil
 				},
 			},
@@ -243,7 +243,7 @@ func TestSigner_Sign(t *testing.T) {
 			name: "ok/nil-opts",
 			client: &MockClient{
 				sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
-					assert.Equal(t, digest, req.Digest)
+					assert.Equal(t, digest, *req.Digest)
 					return &km.SignResponse{Signature: derSig}, nil
 				},
 			},
@@ -253,8 +253,8 @@ func TestSigner_Sign(t *testing.T) {
 			name: "ok/nil-opts-short-digest-padded",
 			client: &MockClient{
 				sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
-					assert.Len(t, req.Digest, 32)
-					assert.Equal(t, digest[:20], req.Digest[12:])
+					assert.Len(t, *req.Digest, 32)
+					assert.Equal(t, digest[:20], (*req.Digest)[12:])
 					return &km.SignResponse{Signature: derSig}, nil
 				},
 			},
@@ -357,7 +357,7 @@ func TestSigner_Sign_algorithms(t *testing.T) {
 			s := &Signer{
 				client: &MockClient{
 					sign: func(req *km.SignRequest, _ ...scw.RequestOption) (*km.SignResponse, error) {
-						assert.Equal(t, tt.digest, req.Digest)
+						assert.Equal(t, tt.digest, *req.Digest)
 						return &km.SignResponse{Signature: []byte("signature")}, nil
 					},
 				},
