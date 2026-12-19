@@ -329,7 +329,10 @@ func TestSigner_Sign_algorithms(t *testing.T) {
 
 	sha256Digest := make([]byte, 32)
 	sha384Digest := make([]byte, 48)
-	pssSHA256 := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	pssSHA256 := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthAuto}
+	pssMaxSalt := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsaKey.Size() - 32 - 2}
+	pssEqualsHash := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	pssSalt20 := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: 20}
 
 	tests := []struct {
 		name      string
@@ -343,6 +346,9 @@ func TestSigner_Sign_algorithms(t *testing.T) {
 		{"ok/ecdsa-p384-nil-opts", &p384Key.PublicKey, x509.ECDSAWithSHA384, sha384Digest, nil, false},
 		{"ok/rsa-pkcs1", &rsaKey.PublicKey, x509.SHA256WithRSA, sha256Digest, crypto.SHA256, false},
 		{"ok/rsa-pss", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha256Digest, pssSHA256, false},
+		{"ok/rsa-pss-max-salt", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha256Digest, pssMaxSalt, false},
+		{"fail/rsa-pss-salt-equals-hash", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha256Digest, pssEqualsHash, true},
+		{"fail/rsa-pss-salt-20", &rsaKey.PublicKey, x509.SHA256WithRSAPSS, sha256Digest, pssSalt20, true},
 		{"fail/ecdsa-p384-sha256", &p384Key.PublicKey, x509.ECDSAWithSHA384, sha256Digest, crypto.SHA256, true},
 		{"fail/rsa-nil-opts", &rsaKey.PublicKey, x509.SHA256WithRSA, sha256Digest, nil, true},
 		{"fail/rsa-pkcs1-sha384", &rsaKey.PublicKey, x509.SHA256WithRSA, sha384Digest, crypto.SHA384, true},

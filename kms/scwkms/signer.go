@@ -106,6 +106,11 @@ func (s *Signer) Public() crypto.PublicKey {
 // of the key algorithm. RSA-PSS keys require *rsa.PSSOptions, and RSA-PKCS1
 // keys must not use them.
 //
+// Scaleway RSA-PSS keys always sign with the maximum salt length, so only
+// rsa.PSSSaltLengthAuto, or the explicit maximum length, is accepted. In
+// particular, these keys cannot sign X.509 certificates or TLS handshakes, which
+// require a salt length equal to the hash length.
+//
 // ECDSA signatures returned by Scaleway are defensively normalised to ASN.1 DER
 // format because some KMS providers return raw IEEE P-1363 (r‖s) encoding.
 // Go's x509 verifiers require DER.
@@ -164,16 +169,44 @@ func (s *Signer) validateSignerOpts(digest []byte, opts crypto.SignerOpts) error
 	if h := opts.HashFunc(); h != wantHash {
 		return fmt.Errorf("scwkms Sign: unsupported hash function %v for key algorithm %v, expected %v", h, s.algorithm, wantHash)
 	}
-	if _, isPSS := opts.(*rsa.PSSOptions); isPSS != wantPSS {
+	pssOpts, isPSS := opts.(*rsa.PSSOptions)
+	if isPSS != wantPSS {
 		if wantPSS {
 			return fmt.Errorf("scwkms Sign: key algorithm %v requires *rsa.PSSOptions", s.algorithm)
 		}
 		return fmt.Errorf("scwkms Sign: key algorithm %v does not support RSA-PSS", s.algorithm)
 	}
+	if isPSS {
+		if err := validatePSSSaltLength(s.publicKey, wantHash, pssOpts); err != nil {
+			return err
+		}
+	}
 	if len(digest) != wantHash.Size() {
 		return fmt.Errorf("scwkms Sign: invalid digest length %d, expected %d", len(digest), wantHash.Size())
 	}
 	return nil
+}
+
+// validatePSSSaltLength checks that the requested RSA-PSS salt length matches
+// the one used by Scaleway, which always signs with the maximum salt length:
+// the key size in bytes minus the hash size minus 2.
+func validatePSSSaltLength(pub crypto.PublicKey, h crypto.Hash, opts *rsa.PSSOptions) error {
+	rsaKey, ok := pub.(*rsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("scwkms Sign: unexpected public key type %T for RSA-PSS", pub)
+	}
+	maxSaltLength := rsaKey.Size() - h.Size() - 2
+	switch opts.SaltLength {
+	case rsa.PSSSaltLengthAuto, maxSaltLength:
+		return nil
+	case rsa.PSSSaltLengthEqualsHash:
+		return fmt.Errorf("scwkms Sign: RSA-PSS salt length equal to the hash length is not supported, "+
+			"Scaleway always uses the maximum salt length (%d bytes); "+
+			"these keys cannot be used to sign X.509 certificates or TLS handshakes", maxSaltLength)
+	default:
+		return fmt.Errorf("scwkms Sign: RSA-PSS salt length %d is not supported, "+
+			"Scaleway always uses the maximum salt length (%d bytes)", opts.SaltLength, maxSaltLength)
+	}
 }
 
 // SignatureAlgorithm returns the signature algorithm of this signer.
