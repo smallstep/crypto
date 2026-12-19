@@ -2,6 +2,9 @@ package scwkms
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -487,6 +490,60 @@ func TestScalewayKMS_DeleteKey(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestParsePublicKeyPEM uses public keys captured from the live Scaleway Key
+// Manager API (testdata/scw-*.pem), which returns EC keys with an
+// "EC PUBLIC KEY" header and RSA keys with an "RSA PUBLIC KEY" header. Neither
+// is accepted by pemutil.ParseKey.
+func TestParsePublicKeyPEM(t *testing.T) {
+	scwEC, err := os.ReadFile("testdata/scw-ec-p256.pem")
+	require.NoError(t, err)
+	scwRSA, err := os.ReadFile("testdata/scw-rsa-2048.pem")
+	require.NoError(t, err)
+	stdEC, err := os.ReadFile("testdata/pub.pem")
+	require.NoError(t, err)
+
+	t.Run("pemutil rejects Scaleway headers", func(t *testing.T) {
+		_, err := pemutil.ParseKey(scwEC)
+		assert.ErrorContains(t, err, "EC PUBLIC KEY")
+		_, err = pemutil.ParseKey(scwRSA)
+		assert.ErrorContains(t, err, "RSA PUBLIC KEY")
+	})
+
+	t.Run("ok/scaleway-ec", func(t *testing.T) {
+		got, err := parsePublicKeyPEM(scwEC)
+		require.NoError(t, err)
+		pub, ok := got.(*ecdsa.PublicKey)
+		require.True(t, ok, "expected *ecdsa.PublicKey, got %T", got)
+		assert.Equal(t, elliptic.P256(), pub.Curve)
+	})
+
+	t.Run("ok/scaleway-rsa", func(t *testing.T) {
+		got, err := parsePublicKeyPEM(scwRSA)
+		require.NoError(t, err)
+		pub, ok := got.(*rsa.PublicKey)
+		require.True(t, ok, "expected *rsa.PublicKey, got %T", got)
+		assert.Equal(t, 2048, pub.N.BitLen())
+	})
+
+	t.Run("ok/standard-public-key", func(t *testing.T) {
+		want, err := pemutil.ParseKey(stdEC)
+		require.NoError(t, err)
+		got, err := parsePublicKeyPEM(stdEC)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("fail/not-pem", func(t *testing.T) {
+		_, err := parsePublicKeyPEM([]byte("not a pem"))
+		assert.Error(t, err)
+	})
+
+	t.Run("fail/bad-rsa-body", func(t *testing.T) {
+		_, err := parsePublicKeyPEM([]byte("-----BEGIN RSA PUBLIC KEY-----\nAAAA\n-----END RSA PUBLIC KEY-----\n"))
+		assert.Error(t, err)
+	})
 }
 
 func TestParseKeyName(t *testing.T) {
