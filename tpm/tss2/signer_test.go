@@ -504,6 +504,61 @@ func TestCreateSigner(t *testing.T) {
 	}
 }
 
+func TestTPMKey_Public(t *testing.T) {
+	ecKey, err := ParsePrivateKey(parsePEM(p256TSS2PEM))
+	require.NoError(t, err)
+	rsaKey, err := ParsePrivateKey(parsePEM(rsaTSS2PEM))
+	require.NoError(t, err)
+
+	wantKey := func(key *TPMKey) crypto.PublicKey {
+		pub, err := tpm2.DecodePublic(key.PublicKey[2:])
+		require.NoError(t, err)
+		publicKey, err := pub.Key()
+		require.NoError(t, err)
+		return publicKey
+	}
+	modKey := func(publicKey []byte) *TPMKey {
+		return &TPMKey{
+			Type:       oidLoadableKey,
+			EmptyAuth:  true,
+			Parent:     0x40000001,
+			PublicKey:  publicKey,
+			PrivateKey: ecKey.PrivateKey,
+		}
+	}
+	errInvalidPublicKey := func(tt assert.TestingT, err error, i ...any) bool {
+		return assert.EqualError(tt, err, "invalid TSS2 key: public key is invalid", i...)
+	}
+
+	tests := []struct {
+		name      string
+		key       *TPMKey
+		want      crypto.PublicKey
+		assertion assert.ErrorAssertionFunc
+	}{
+		{"ok ecdsa", ecKey, wantKey(ecKey), assert.NoError},
+		{"ok rsa", rsaKey, wantKey(rsaKey), assert.NoError},
+		{"fail nil", modKey(nil), nil, errInvalidPublicKey},
+		{"fail empty", modKey([]byte{}), nil, errInvalidPublicKey},
+		{"fail one byte", modKey([]byte{0}), nil, errInvalidPublicKey},
+		{"fail no content", modKey([]byte{0, 0}), nil, assert.Error},
+		{"fail truncated", modKey(ecKey.PublicKey[:len(ecKey.PublicKey)/2]), nil, assert.Error},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				got crypto.PublicKey
+				err error
+			)
+			assert.NotPanics(t, func() {
+				got, err = tt.key.Public()
+			})
+			tt.assertion(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func Test_curveSigScheme(t *testing.T) {
 	type args struct {
 		curve elliptic.Curve
