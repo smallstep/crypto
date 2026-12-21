@@ -240,6 +240,15 @@ type HardwareModuleName struct {
 
 type asn1HardwareModuleName struct {
 	Type         asn1.ObjectIdentifier
+	SerialNumber []byte
+}
+
+// legacyASN1HardwareModuleName is the encoding used by previous versions of
+// this package, which tagged hwSerialNum as [4] instead of using the OCTET
+// STRING defined in RFC 4108. It is only used to read certificates issued with
+// that encoding.
+type legacyASN1HardwareModuleName struct {
+	Type         asn1.ObjectIdentifier
 	SerialNumber []byte `asn1:"tag:4"`
 }
 
@@ -1450,7 +1459,11 @@ func parsePermanentIdentifier(der []byte) (PermanentIdentifier, error) {
 func parseHardwareModuleName(der []byte) (HardwareModuleName, error) {
 	var hardwareModuleName asn1HardwareModuleName
 	if _, err := asn1.UnmarshalWithParams(der, &hardwareModuleName, "explicit,tag:0"); err != nil {
-		return HardwareModuleName{}, fmt.Errorf("failed unmarshaling der data: %w", err)
+		var legacy legacyASN1HardwareModuleName
+		if _, legacyErr := asn1.UnmarshalWithParams(der, &legacy, "explicit,tag:0"); legacyErr != nil {
+			return HardwareModuleName{}, fmt.Errorf("failed unmarshaling der data: %w", err)
+		}
+		hardwareModuleName = asn1HardwareModuleName(legacy)
 	}
 	return HardwareModuleName{Type: ObjectIdentifier(hardwareModuleName.Type), SerialNumber: hardwareModuleName.SerialNumber}, nil
 }

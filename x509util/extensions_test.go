@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -323,7 +324,7 @@ func TestSubjectAlternativeName_RawValue(t *testing.T) {
 			FullBytes: bytes.Join([][]byte{
 				{160, 31, 6, 8, 43, 6, 1, 5, 5, 7, 8, 4},
 				{160, 19, 0x30, 17, asn1.TagOID, 3, 0x20 | 0x0A, 3, 4},
-				{0x80 | asn1.TagOctetString, 10},
+				{asn1.TagOctetString, 10},
 				[]byte("0123456789"),
 			}, nil),
 		}, false},
@@ -1536,6 +1537,55 @@ func TestParseSubjectAlternativeNames(t *testing.T) {
 
 			assert.NoError(t, err)
 			assert.Equal(t, tt.wantSans, gotSans)
+		})
+	}
+}
+
+// The subjectAltName extension values below carry the HardwareModuleName
+// {1.2.3.4, "0123456789"} of RFC 4108, where hwSerialNum is an OCTET STRING. The
+// first one was made by OpenSSL with
+//
+//	subjectAltName = otherName:1.3.6.1.5.5.7.8.4;SEQUENCE:hwmn
+//
+//	[hwmn]
+//	hwType      = OID:1.2.3.4
+//	hwSerialNum = FORMAT:HEX,OCTETSTRING:30313233343536373839
+//
+// The second one tags hwSerialNum as [4], which is what this package wrote
+// before.
+const (
+	rfc4108HardwareModuleNameSAN = "3021a01f06082b06010505070804a013301106032a0304040a30313233343536373839"
+	legacyHardwareModuleNameSAN  = "3021a01f06082b06010505070804a013301106032a0304840a30313233343536373839"
+)
+
+func TestHardwareModuleNameRFC4108(t *testing.T) {
+	t.Run("encode", func(t *testing.T) {
+		ext, err := createSubjectAltNameExtension(nil, nil, nil, nil, []SubjectAlternativeName{{
+			Type:      HardwareModuleNameType,
+			ASN1Value: []byte(`{"type": "1.2.3.4", "serialNumber": "MDEyMzQ1Njc4OQ=="}`),
+		}}, false)
+		require.NoError(t, err)
+		assert.Equal(t, rfc4108HardwareModuleNameSAN, hex.EncodeToString(ext.Value))
+	})
+
+	for name, san := range map[string]string{
+		"parse/rfc4108": rfc4108HardwareModuleNameSAN,
+		"parse/legacy":  legacyHardwareModuleNameSAN,
+	} {
+		t.Run(name, func(t *testing.T) {
+			value, err := hex.DecodeString(san)
+			require.NoError(t, err)
+			gotSans, err := ParseSubjectAlternativeNames(&x509.Certificate{
+				Extensions: []pkix.Extension{{
+					Id:    asn1.ObjectIdentifier(oidExtensionSubjectAltName),
+					Value: value,
+				}},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []HardwareModuleName{{
+				Type:         ObjectIdentifier([]int{1, 2, 3, 4}),
+				SerialNumber: []byte("0123456789"),
+			}}, gotSans.HardwareModuleNames)
 		})
 	}
 }
