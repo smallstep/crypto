@@ -75,6 +75,9 @@ var (
 
 // Public returns the Go version of the public key.
 func (k *TPMKey) Public() (crypto.PublicKey, error) {
+	if len(k.PublicKey) < 2 {
+		return nil, errors.New("invalid TSS2 key: public key is invalid")
+	}
 	public, err := tpm2.DecodePublic(k.PublicKey[2:])
 	if err != nil {
 		return nil, err
