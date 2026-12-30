@@ -27,7 +27,17 @@ func ReadCertPool(path string) (*x509.CertPool, error) {
 			return nil, errors.Wrap(err, "error reading cert pool")
 		}
 		for _, finfo := range finfos {
-			files = append(files, filepath.Join(path, finfo.Name()))
+			if finfo.IsDir() {
+				continue
+			}
+			fullPath := filepath.Join(path, finfo.Name())
+			if finfo.Type()&os.ModeSymlink != 0 {
+				targetInfo, err := os.Stat(fullPath)
+				if err == nil && targetInfo.IsDir() {
+					continue
+				}
+			}
+			files = append(files, fullPath)
 		}
 	} else {
 		files = strings.Split(path, ",")
